@@ -84,11 +84,26 @@ def build_graph(meta: ModelMeta, *, tp_size: int = 1, expand: bool = False) -> G
 
     if meta.is_moe:
         keep = [o for o in g.operators
-                if o.op_type not in ("up_proj", "gate_proj", "silu_mul")]
+                if o.op_type not in ("up_proj", "gate_proj", "silu_mul", "down_proj")]
         g.operators = keep
         for op in _moe_block_ops(meta, tp_size):
             if op.name not in {o.name for o in g.operators}:
                 g.operators.append(op)
+
+    if expand:
+        first = [o for o in g.operators if o.layer == "layer0"]
+        index = next(i for i, o in enumerate(g.operators) if o.layer == "layer0")
+        g.operators = [o for o in g.operators if o.layer != "layer0"]
+        new_ops = []
+        for li in range(meta.num_hidden_layers):
+            for op in first:
+                nop = Operator(name=op.name.replace("layer0", f"layer{li}"),
+                               op_type=op.op_type, inputs=list(op.inputs),
+                               outputs=list(op.outputs), attrs=dict(op.attrs),
+                               layer=f"layer{li}", certainty=op.certainty)
+                nop.attrs["num_layers"] = meta.num_hidden_layers
+                new_ops.append(nop)
+        g.operators[index:index] = new_ops
 
     g.add_operator(Operator("norm_final", "rmsnorm", ["y"], ["y_n"],
                             attrs={"hidden": meta.hidden_size, "tp": None},
@@ -99,18 +114,6 @@ def build_graph(meta: ModelMeta, *, tp_size: int = 1, expand: bool = False) -> G
                                    "out_dim_per_card": meta.vocab_size // tp_size},
                             layer="lm_head"))
     g.add_operator(Operator("softmax", "softmax", ["logits"], ["probs"], layer="lm_head"))
-
-    if expand:
-        first = [o for o in g.operators if o.layer == "layer0"]
-        g.operators = [o for o in g.operators if o.layer != "layer0"]
-        for li in range(meta.num_hidden_layers):
-            for op in first:
-                nop = Operator(name=op.name.replace("layer0", f"layer{li}"),
-                               op_type=op.op_type, inputs=list(op.inputs),
-                               outputs=list(op.outputs), attrs=dict(op.attrs),
-                               layer=f"layer{li}", certainty=op.certainty)
-                nop.attrs["num_layers"] = meta.num_hidden_layers
-                g.operators.append(nop)
 
     for op in g.operators:
         if op.layer == "layer0" and not expand:

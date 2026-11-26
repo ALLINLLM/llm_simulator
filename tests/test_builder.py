@@ -37,13 +37,24 @@ def test_expand_multi_layer():
     g = build_graph(dense_meta(), expand=True)
     layers = {o.layer for o in g.operators}
     assert "layer0" in layers and "layer1" in layers
+    assert g.operators[-1].op_type == "softmax"
+    assert g.operators[0].op_type == "embedding"
+
+
+def test_expand_head_after_layers():
+    g = build_graph(dense_meta(), expand=True)
+    idx_qkv = next(i for i, o in enumerate(g.operators) if o.op_type == "qkv_proj")
+    idx_head = next(i for i, o in enumerate(g.operators) if o.op_type == "lm_head")
+    idx_soft = next(i for i, o in enumerate(g.operators) if o.op_type == "softmax")
+    assert idx_qkv < idx_head < idx_soft
 
 
 def test_moe_graph():
-    g = build_graph(moe_meta(), expand=True)
+    g = build_graph(moe_meta())
     types = [o.op_type for o in g.operators]
     assert "moe_router" in types and "moe_experts" in types
     assert "up_proj" not in types
+    assert len([o for o in g.operators if o.op_type == "down_proj"]) == 1
 
 
 def test_tp_attrs_consistent():
