@@ -181,6 +181,7 @@ dist/
 .venv/
 .pytest_cache/
 *.whl
+.superpowers/
 ```
 
 ```yaml
