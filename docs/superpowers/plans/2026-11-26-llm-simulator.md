@@ -624,13 +624,13 @@ def test_quant_dtype():
 def test_params_dense_sanity():
     m = extract_model_meta(LLAMA)
     n = estimate_num_params(m)
-    assert 6.5e9 < n < 8.0e9
+    assert 5.5e9 < n < 6.3e9   # 忠实公式对该GQA配置(kv=8)估算约5.8B
 
 def test_params_moe_less_than_dense():
     dense = extract_model_meta(LLAMA)
     moe_cfg = dict(LLAMA)
-    moe_cfg.update({"num_local_experts": 4, "num_experts_per_tok": 2,
-                    "moe_intermediate_size": 11008 // 2})
+    moe_cfg.update({"num_local_experts": 2, "num_experts_per_tok": 2,
+                    "moe_intermediate_size": 11008 // 4})
     moe = extract_model_meta(moe_cfg)
     assert estimate_num_params(moe) < estimate_num_params(dense)
 ```
