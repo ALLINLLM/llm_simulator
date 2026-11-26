@@ -84,7 +84,8 @@ def build_graph(meta: ModelMeta, *, tp_size: int = 1, expand: bool = False) -> G
 
     if meta.is_moe:
         keep = [o for o in g.operators
-                if o.op_type not in ("up_proj", "gate_proj", "silu_mul", "down_proj")]
+                if o.op_type not in ("up_proj", "gate_proj", "silu_mul", "down_proj")
+                and not (o.op_type == "residual_add" and o.attrs.get("mode") == "mlp")]
         g.operators = keep
         for op in _moe_block_ops(meta, tp_size):
             if op.name not in {o.name for o in g.operators}:

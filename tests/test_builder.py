@@ -57,6 +57,15 @@ def test_moe_graph():
     assert len([o for o in g.operators if o.op_type == "down_proj"]) == 1
 
 
+def test_moe_order_down_before_resid():
+    g = build_graph(moe_meta(), expand=False)
+    idx_down = next(i for i, o in enumerate(g.operators) if o.op_type == "down_proj")
+    idx_resid_mlp = next(i for i, o in enumerate(g.operators)
+                         if o.op_type == "residual_add" and o.attrs.get("mode") == "mlp")
+    assert idx_down < idx_resid_mlp
+    assert g.operators[-1].op_type == "softmax"
+
+
 def test_tp_attrs_consistent():
     g = build_graph(dense_meta(), tp_size=2)
     qkv = next(o for o in g.operators if o.op_type == "qkv_proj")
