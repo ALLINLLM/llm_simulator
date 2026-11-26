@@ -107,11 +107,11 @@ def estimate_num_params(meta: ModelMeta) -> int:
     nh, nkv = meta.num_attention_heads, meta.num_key_value_heads
     kv_ratio = nkv / nh
     attn_per_layer = h * (h + 2 * h * kv_ratio) + h * h
-    mlp_per_layer = 4 * h * ih
+    mlp_per_layer = 3 * h * ih
     if meta.is_moe:
         mi = meta.moe_intermediate_size or ih
         experts = meta.num_experts or 0
-        mlp_per_layer = 3 * h * mi + h * max(experts, 1)
+        mlp_per_layer = 3 * h * mi * max(experts, 1) + h * max(experts, 1)
         if (meta.num_shared_experts or 0) > 0:
             mlp_per_layer += 3 * h * ih * meta.num_shared_experts
     norm_per_layer = 2 * h
