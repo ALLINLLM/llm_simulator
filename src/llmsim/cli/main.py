@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from .. import __version__
-from ..backends import get_gpu, list_backend_names, load_cpu_overhead
+from ..backends import get_gpu, load_cpu_overhead, load_gpu_catalog
 from ..deploy.generator import DeployPlan, deploy_plan_to_text, gen_deploy
 from ..graph.builder import build_graph
 from ..graph.dump import dump_dot, dump_json
@@ -120,8 +120,9 @@ def _cmd_infershape(args) -> int:
 
 def _cmd_list_backends(args) -> int:
     print("known GPU backends:")
-    for name in list_backend_names():
-        spec = get_gpu(name)
+    catalog = load_gpu_catalog(getattr(args, "gpu_yaml", None))
+    for name in sorted(catalog):
+        spec = catalog[name]
         print(f"  {name:<8} {spec.name:<14} "
               f"{spec.tflops_bf16:>7.0f} TFLOPS  {spec.mem_bw_gbps:>5.0f} GB/s  "
               f"{spec.vram_per_card_gb:>5.1f} GB")

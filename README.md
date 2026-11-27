@@ -8,6 +8,7 @@
   （连续批处理、chunked prefill、TP/PP、投机解码、前缀缓存、量化）
 - MoE 稀疏架构激活参数建模（如 DeepSeek）：每 token 仅激活 top-k experts，
   计算耗时/FLOPs 按激活参数量估算，显存仍按全量权重
+- FLOPs 报告值为**单卡**视角（已按 TP 归一化），显存按 TP/PP 拆分估算
 - 内置 GPU 后端目录：`910b` / `h20` / `h200` / `b200`，支持自定义规格；
   可配置 CPU 调度开销
 - 模型路径解析：本地目录 → HuggingFace → ModelScope 兜底

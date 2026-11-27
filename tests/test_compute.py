@@ -46,6 +46,13 @@ def test_tp_reduces_time():
     r2 = compute_estimate(meta(), FrameworkConfig(tp_size=2), get_gpu("h200"), CpuOverheadSpec(), InferConfig(32, 16))
     assert r2.prefill_time_s <= r1.prefill_time_s
 
+def test_tp_scales_prefill():
+    r1 = compute_estimate(meta(), FrameworkConfig(tp_size=1), get_gpu("h200"), CpuOverheadSpec(), InferConfig(64, 32))
+    r2 = compute_estimate(meta(), FrameworkConfig(tp_size=2), get_gpu("h200"), CpuOverheadSpec(), InferConfig(64, 32))
+    assert r2.prefill_flops < r1.prefill_flops
+    assert r2.prefill_time_s < r1.prefill_time_s
+    assert r2.ttft_s < r1.ttft_s
+
 def test_moe_decode_flops_use_active_params():
     m = meta()
     m.num_experts = 4

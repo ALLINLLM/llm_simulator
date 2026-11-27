@@ -30,11 +30,13 @@ def _utilization(fw: FrameworkConfig, gpu: GPUSpec, calib: dict) -> float:
     return base
 
 
-def _flops_prefill(meta: ModelMeta, input_tokens: int, num_requests: int, calib: dict) -> int:
+def _flops_prefill(meta: ModelMeta, input_tokens: int, num_requests: int, calib: dict,
+                   tp: int = 1) -> int:
+    tp = max(tp, 1)
     a_coef = float(calib.get("attention_coef", 1.0))
     active = estimate_active_params(meta)
-    base = 2 * active * input_tokens * num_requests
-    attn = meta.num_hidden_layers * 4 * num_requests * (input_tokens ** 2) * meta.head_dim
+    base = 2 * active * input_tokens * num_requests / tp
+    attn = meta.num_hidden_layers * 4 * num_requests * (input_tokens ** 2) * meta.head_dim / tp
     return int(base + a_coef * attn)
 
 
@@ -42,7 +44,7 @@ def _flops_decode_token(meta: ModelMeta, calib: dict, tp: int = 1) -> float:
     a_coef = float(calib.get("attention_coef", 1.0))
     nq = meta.num_attention_heads // tp
     active = estimate_active_params(meta)
-    return float(2 * active + a_coef * meta.num_hidden_layers * 4 * nq * meta.head_dim)
+    return float(2 * active / max(tp, 1) + a_coef * meta.num_hidden_layers * 4 * nq * meta.head_dim)
 
 
 def compute_estimate(meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
@@ -61,7 +63,7 @@ def compute_estimate(meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
         save = float(calib.get("prefix_caching", {}).get("save_ratio", 0.9))
         eff_input = max(1, int(input_tokens * (1 - fw.prefix_caching.prefix_hit_ratio * save)))
 
-    prefill_flops = _flops_prefill(meta, eff_input, num_req, calib)
+    prefill_flops = _flops_prefill(meta, eff_input, num_req, calib, tp=fw.tp_size)
     prefill_time_s = prefill_flops / tflops
 
     per_tok = _flops_decode_token(meta, calib, tp=fw.tp_size)
@@ -72,7 +74,7 @@ def compute_estimate(meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
     gpu_bound = t_gpu_decode_step >= t_cpu_decode_step
 
     if calib.get("decode_weights_bounded", True):
-        param_bytes = meta.n_params * DTYPE_BYTES.get(fw.quant, 2.0) / fw.tp_size
+        param_bytes = meta.n_params * DTYPE_BYTES.get(fw.quant, 2.0) / fw.tp_size / max(fw.pp_size, 1)
         t_stream = param_bytes / (gpu.mem_bw_gbps * 1e9)
         decode_step_time_s = max(decode_step_time_s, t_stream * eff_batch)
         if decode_step_time_s >= t_cpu_decode_step:
@@ -88,7 +90,8 @@ def compute_estimate(meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
     throughput_tps = eff_batch / max(decode_step_time_s, 1e-12)
 
     chunk = fw.chunked_prefill.chunk_size_tokens if fw.chunked_prefill.enabled else eff_input
-    first_chunk_flops = _flops_prefill(meta, min(chunk, eff_input), max(num_req, 1), calib)
+    first_chunk_flops = _flops_prefill(meta, min(chunk, eff_input), max(num_req, 1), calib,
+                                       tp=fw.tp_size)
     first_chunk_time = first_chunk_flops / tflops
     queue_wait = first_chunk_time * max(0, num_req - 1) if num_req > 1 else 0.0
     ttft_s = first_chunk_time + queue_wait

@@ -37,6 +37,13 @@ def test_cards_needed():
     assert mem.fits_single is True
     assert mem.cards_needed == 1
 
+def test_pp_splits_memory():
+    a = compute_memory(meta(), FrameworkConfig(pp_size=1), get_gpu("h200"))
+    b = compute_memory(meta(), FrameworkConfig(pp_size=2), get_gpu("h200"))
+    assert b.weights_gb < a.weights_gb
+    assert b.kv_cache_gb < a.kv_cache_gb
+    assert b.cards_needed >= a.cards_needed
+
 def test_calibration_loads():
     c = load_calibration()
     assert "utilization" in c and "dtype_bytes" in c
