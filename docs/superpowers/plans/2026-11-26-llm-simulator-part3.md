@@ -410,13 +410,40 @@ git commit -m "feat: add memory model"
 
 **Files:**
 - Create: `src/llmsim/sim/compute.py`
+- Modify: `src/llmsim/model/metadata.py`（新增 `estimate_active_params`）、`src/llmsim/model/__init__.py`（导出）
 - Test: `tests/test_compute.py`
+- Modify: `tests/test_metadata.py`（新增 1 个激活参数测试）
 
 **Interfaces:**
-- Consumes: `ModelMeta`, `FrameworkConfig`, `GPUSpec`, `CpuOverheadSpec`, `InferConfig`, calibration
+- Consumes: `ModelMeta`, `FrameworkConfig`, `GPUSpec`, `CpuOverheadSpec`, `InferConfig`, calibration；新增 `estimate_active_params(meta) -> int`（本任务实现于 `model/metadata.py`）
 - Produces:
   - `ComputeResult` dataclass: `prefill_flops:int, decode_flops_per_token:float, prefill_time_s:float, decode_step_time_s:float, throughput_tps:float, ttft_s:float, tpot_ms:float, gpu_bound:bool`
   - `compute_estimate(meta, fw, gpu, cpu, infer, calib=None, mem=None) -> ComputeResult`
+- **稀疏激活参数需求（用户补充）**：MoE/稀疏架构（如 DeepSeek）每 token 只激活 `num_experts_per_tok` 个 expert，FLOPs 必须用**激活参数**而非全量参数。新增：
+
+```python
+# src/llmsim/model/metadata.py （本任务新增，紧随 estimate_num_params）
+def estimate_active_params(meta: ModelMeta) -> int:
+    h = meta.hidden_size
+    ih = meta.intermediate_size
+    nh, nkv = meta.num_attention_heads, meta.num_key_value_heads
+    kv_ratio = nkv / nh
+    attn_per_layer = h * (h + 2 * h * kv_ratio) + h * h
+    norm_per_layer = 2 * h
+    if not meta.is_moe:
+        per_layer = attn_per_layer + 3 * h * ih + norm_per_layer
+        return meta.vocab_size * h + per_layer * meta.num_hidden_layers + h
+    mi = meta.moe_intermediate_size or ih
+    experts = meta.num_experts or 0
+    topk = max(1, min(meta.num_experts_per_tok or 1, experts)) if experts else 1
+    per_expert = 3 * h * mi
+    router = h * max(experts, 1)
+    shared = 3 * h * ih * meta.num_shared_experts if (meta.num_shared_experts or 0) > 0 else 0
+    per_layer = attn_per_layer + per_expert * topk + router + shared + norm_per_layer
+    return meta.vocab_size * h + per_layer * meta.num_hidden_layers + h
+```
+
+并在 `src/llmsim/model/__init__.py` 导出 `estimate_active_params`。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -425,7 +452,7 @@ git commit -m "feat: add memory model"
 from llmsim.sim.compute import compute_estimate
 from llmsim.sim.config import (FrameworkConfig, InferConfig, SpecDecodeConfig, PrefixCachingConfig)
 from llmsim.backends import get_gpu, CpuOverheadSpec
-from llmsim.model.metadata import ModelMeta
+from llmsim.model.metadata import ModelMeta, estimate_active_params
 
 def meta():
     m = ModelMeta(architecture="QForCausalLM", model_type="q",
@@ -469,6 +496,30 @@ def test_tp_reduces_time():
     r1 = compute_estimate(meta(), FrameworkConfig(tp_size=1), get_gpu("h200"), CpuOverheadSpec(), InferConfig(32, 16))
     r2 = compute_estimate(meta(), FrameworkConfig(tp_size=2), get_gpu("h200"), CpuOverheadSpec(), InferConfig(32, 16))
     assert r2.prefill_time_s <= r1.prefill_time_s
+
+def test_moe_decode_flops_use_active_params():
+    m = meta()
+    m.num_experts = 4
+    m.num_experts_per_tok = 2
+    m.moe_intermediate_size = 128
+    r = compute_estimate(m, FrameworkConfig(), get_gpu("h200"), CpuOverheadSpec(), InferConfig(32, 16))
+    active = estimate_active_params(m)
+    assert active < m.n_params
+    assert r.decode_flops_per_token > 2 * active
+    assert r.decode_flops_per_token < 2 * m.n_params
+```
+
+在 `tests/test_metadata.py` 末尾追加（需把 import 改为含 `estimate_active_params`）：
+
+```python
+def test_active_params_dense_equals_total_and_moe_less():
+    m1 = extract_model_meta(LLAMA)
+    assert estimate_active_params(m1) == estimate_num_params(m1)
+    moe_cfg = dict(LLAMA)
+    moe_cfg.update({"num_local_experts": 8, "num_experts_per_tok": 2,
+                    "moe_intermediate_size": 11008 // 4})
+    m2 = extract_model_meta(moe_cfg)
+    assert estimate_active_params(m2) < estimate_num_params(m2)
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -485,7 +536,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..backends import CpuOverheadSpec, GPUSpec
-from ..model.metadata import DTYPE_BYTES, ModelMeta
+from ..model.metadata import DTYPE_BYTES, ModelMeta, estimate_active_params
 from .memory import load_calibration
 from .config import FrameworkConfig, InferConfig
 
@@ -514,7 +565,8 @@ def _utilization(fw: FrameworkConfig, gpu: GPUSpec, calib: dict) -> float:
 
 def _flops_prefill(meta: ModelMeta, input_tokens: int, num_requests: int, calib: dict) -> int:
     a_coef = float(calib.get("attention_coef", 1.0))
-    base = 2 * meta.n_params * input_tokens * num_requests
+    active = estimate_active_params(meta)
+    base = 2 * active * input_tokens * num_requests
     attn = meta.num_hidden_layers * 4 * num_requests * (input_tokens ** 2) * meta.head_dim
     return int(base + a_coef * attn)
 
@@ -522,7 +574,8 @@ def _flops_prefill(meta: ModelMeta, input_tokens: int, num_requests: int, calib:
 def _flops_decode_token(meta: ModelMeta, calib: dict, tp: int = 1) -> float:
     a_coef = float(calib.get("attention_coef", 1.0))
     nq = meta.num_attention_heads // tp
-    return float(2 * meta.n_params + a_coef * meta.num_hidden_layers * 4 * nq * meta.head_dim)
+    active = estimate_active_params(meta)
+    return float(2 * active + a_coef * meta.num_hidden_layers * 4 * nq * meta.head_dim)
 
 
 def compute_estimate(meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
@@ -589,8 +642,8 @@ def compute_estimate(meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
 
 - [ ] **Step 4: 运行测试确认通过**
 
-Run: `python -m pytest tests/test_compute.py -q`
-Expected: 6 passed
+Run: `python -m pytest tests/test_compute.py tests/test_metadata.py -q`
+Expected: 7 passed (compute), 8 passed (metadata，含新增 `estimate_active_params` 相关 1 例)
 
 - [ ] **Step 5: 提交**
 
