@@ -61,7 +61,7 @@ def dump_dot(graph: Graph, out_dir) -> Path:
             if enter_op is not None:
                 collapsed = f'layer_more_{n_layers}'
                 lines.append(f'  "{collapsed}" [shape=box, style="dashed", '
-                             f'label="其他层折叠\\n层 1..{n_layers - 1} (共{n_layers}层)"];')
+                             f'label="other layers folded\\nlayer 1..{n_layers - 1} (of {n_layers})"];')
                 lines.append(f'  "{exit_op.name}" -> "{collapsed}";')
                 lines.append(f'  "{collapsed}" -> "{enter_op.name}";')
     lines.append("}")
