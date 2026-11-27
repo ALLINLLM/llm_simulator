@@ -14,7 +14,7 @@ def test_dense_tp1():
     g = build_graph(meta(), tp_size=1)
     issues = infer_shapes(g, batch=2, seq=64)
     assert not [i for i in issues if i.level == "error"]
-    assert g.tensor("x").shape == [2, 64, 128]
+    assert g.tensor("x_embed").shape == [2, 64, 128]
     assert g.tensor("qkv").shape == [2, 64, (8 + 2 * 4) * 16]
     assert g.tensor("score").shape == [2, 8, 64, 64]
     assert g.tensor("logits").shape == [2, 64, 1000]

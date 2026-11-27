@@ -70,3 +70,19 @@ def test_tp_attrs_consistent():
     g = build_graph(dense_meta(), tp_size=2)
     qkv = next(o for o in g.operators if o.op_type == "qkv_proj")
     assert qkv.attrs["out_dim_per_card"] == (8 + 8 * 2) * 16 // 2
+
+
+def test_residual_stream_tensors_distinct():
+    for m in (dense_meta(), moe_meta()):
+        g = build_graph(m, tp_size=1, expand=False)
+        embed = next(o for o in g.operators if o.op_type == "embedding")
+        resid_attn = next(o for o in g.operators
+                          if o.op_type == "residual_add" and o.attrs.get("mode") == "attn")
+        resid_mlp = next(o for o in g.operators
+                         if o.op_type == "residual_add" and o.attrs.get("mode") == "mlp")
+        norm_final = next(o for o in g.operators if o.op_type == "rmsnorm" and o.layer == "lm_head")
+        assert embed.outputs == ["x_embed"]
+        assert resid_attn.outputs == ["y_attn"]
+        assert resid_mlp.outputs == ["y_mlp"]
+        assert norm_final.inputs == ["y_mlp"]
+        assert len({embed.outputs[0], resid_attn.outputs[0], resid_mlp.outputs[0]}) == 3

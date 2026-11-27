@@ -50,6 +50,20 @@ def dump_dot(graph: Graph, out_dir) -> Path:
             lines.append(f'  "{t}" -> "{op.name}";')
         for t in op.outputs:
             lines.append(f'  "{op.name}" -> "{t}";')
+
+    n_layers = graph.num_layers
+    if not graph.expanded and n_layers and n_layers > 1:
+        detail = [o for o in graph.operators if o.layer == "layer0"]
+        if detail:
+            exit_op = detail[-1]
+            idx = graph.operators.index(exit_op)
+            enter_op = graph.operators[idx + 1] if idx + 1 < len(graph.operators) else None
+            if enter_op is not None:
+                collapsed = f'layer_more_{n_layers}'
+                lines.append(f'  "{collapsed}" [shape=box, style="dashed", '
+                             f'label="其他层折叠\\n层 1..{n_layers - 1} (共{n_layers}层)"];')
+                lines.append(f'  "{exit_op.name}" -> "{collapsed}";')
+                lines.append(f'  "{collapsed}" -> "{enter_op.name}";')
     lines.append("}")
     path.write_text("\n".join(lines))
     return path

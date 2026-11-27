@@ -9,9 +9,9 @@ def _base_ops(meta: ModelMeta, tp_size: int) -> list[Operator]:
     n_out = meta.num_attention_heads + 2 * meta.num_key_value_heads
     qkv_dim = n_out * meta.head_dim
     return [
-        Operator("embed", "embedding", ["input_ids"], ["x"],
+        Operator("embed", "embedding", ["input_ids"], ["x_embed"],
                  attrs={"vocab": meta.vocab_size, "hidden": h}, layer="embed"),
-        Operator("norm_pre", "rmsnorm", ["x"], ["x_pre"],
+        Operator("norm_pre", "rmsnorm", ["x_embed"], ["x_pre"],
                  attrs={"hidden": h, "tp": None}, layer="embed"),
         Operator("layer0_qkv", "qkv_proj", ["x_pre"], ["qkv"],
                  attrs={"tp": "column", "dim": qkv_dim,
@@ -34,9 +34,9 @@ def _base_ops(meta: ModelMeta, tp_size: int) -> list[Operator]:
                  attrs={"head_dim": meta.head_dim}, layer="layer0"),
         Operator("layer0_o_proj", "o_proj", ["ctx_full"], ["attn_out"],
                  attrs={"tp": "row", "dim": h}, layer="layer0"),
-        Operator("layer0_resid_attn", "residual_add", ["x_pre", "attn_out"], ["x"],
+        Operator("layer0_resid_attn", "residual_add", ["x_pre", "attn_out"], ["y_attn"],
                  attrs={"mode": "attn"}, layer="layer0"),
-        Operator("layer0_norm_post", "rmsnorm", ["x"], ["x_post"],
+        Operator("layer0_norm_post", "rmsnorm", ["y_attn"], ["x_post"],
                  attrs={"hidden": h, "tp": None}, layer="layer0"),
         Operator("layer0_up", "up_proj", ["x_post"], ["up"],
                  attrs={"tp": "column", "dim": meta.intermediate_size,
@@ -50,7 +50,7 @@ def _base_ops(meta: ModelMeta, tp_size: int) -> list[Operator]:
                  attrs={}, layer="layer0"),
         Operator("layer0_down", "down_proj", ["act"], ["mlp_out"],
                  attrs={"tp": "row", "dim": meta.intermediate_size}, layer="layer0"),
-        Operator("layer0_resid_mlp", "residual_add", ["x", "mlp_out"], ["y"],
+        Operator("layer0_resid_mlp", "residual_add", ["y_attn", "mlp_out"], ["y_mlp"],
                  attrs={"mode": "mlp"}, layer="layer0"),
     ]
 
@@ -70,7 +70,7 @@ def _moe_block_ops(meta: ModelMeta, tp_size: int) -> list[Operator]:
                  layer="layer0"),
         Operator("layer0_moe_down", "down_proj", ["expert_out"], ["mlp_out"],
                  attrs={"tp": "row", "dim": mi}, layer="layer0"),
-        Operator("layer0_resid_mlp", "residual_add", ["x", "mlp_out"], ["y"],
+        Operator("layer0_resid_mlp", "residual_add", ["y_attn", "mlp_out"], ["y_mlp"],
                  attrs={"mode": "mlp"}, layer="layer0"),
     ]
 
@@ -106,7 +106,7 @@ def build_graph(meta: ModelMeta, *, tp_size: int = 1, expand: bool = False) -> G
                 new_ops.append(nop)
         g.operators[index:index] = new_ops
 
-    g.add_operator(Operator("norm_final", "rmsnorm", ["y"], ["y_n"],
+    g.add_operator(Operator("norm_final", "rmsnorm", ["y_mlp"], ["y_n"],
                             attrs={"hidden": meta.hidden_size, "tp": None},
                             layer="lm_head"))
     g.add_operator(Operator("lm_head", "lm_head", ["y_n"], ["logits"],

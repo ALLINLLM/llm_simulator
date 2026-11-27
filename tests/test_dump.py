@@ -39,3 +39,26 @@ def test_dot_edge_direction(tmp_path):
     assert '"t_data" -> "consumer"' in text
     assert '"t_data" -> "producer"' not in text
     assert '"consumer" -> "t_data"' not in text
+
+
+def _layer_meta(n_layers):
+    return ModelMeta(architecture="ZForCausalLM", model_type="z",
+                     num_hidden_layers=n_layers, hidden_size=64, num_attention_heads=4,
+                     num_key_value_heads=2, head_dim=16, intermediate_size=256,
+                     vocab_size=500, max_position_embeddings=512)
+
+
+def test_dot_collapsed_other_layers(tmp_path):
+    g = build_graph(_layer_meta(3), tp_size=1, expand=False)
+    infer_shapes(g, batch=1, seq=8)
+    text = dump_dot(g, tmp_path).read_text()
+    assert "共3层" in text and "层 1..2" in text
+    assert '"layer0_resid_mlp" -> "layer_more_3"' in text
+    assert '"layer_more_3" -> "norm_final"' in text
+
+
+def test_dot_no_collapse_for_single_layer(tmp_path):
+    g = build_graph(_layer_meta(1), tp_size=1, expand=False)
+    infer_shapes(g, batch=1, seq=8)
+    text = dump_dot(g, tmp_path).read_text()
+    assert "layer_more" not in text
