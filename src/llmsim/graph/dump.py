@@ -47,9 +47,9 @@ def dump_dot(graph: Graph, out_dir) -> Path:
     for op in graph.operators:
         lines.append(f'  "{op.name}" [label="{op.name}\\n{op.op_type}"];')
         for t in op.inputs:
-            lines.append(f'  "{op.name}" -> "{t}";')
-        for t in op.outputs:
             lines.append(f'  "{t}" -> "{op.name}";')
+        for t in op.outputs:
+            lines.append(f'  "{op.name}" -> "{t}";')
     lines.append("}")
     path.write_text("\n".join(lines))
     return path

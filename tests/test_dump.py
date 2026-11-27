@@ -2,6 +2,7 @@ import json
 from llmsim.graph.builder import build_graph
 from llmsim.graph.infershape import infer_shapes
 from llmsim.graph.dump import graph_to_dict, dump_json, dump_dot
+from llmsim.graph.ir import Graph, Operator, TensorSpec
 from llmsim.model.metadata import ModelMeta
 
 def meta():
@@ -27,3 +28,14 @@ def test_dump_json_dot(tmp_path):
     text = dot.read_text()
     assert text.startswith("digraph")
     assert "qkv_proj" in text and ("->" in text)
+
+def test_dot_edge_direction(tmp_path):
+    g = Graph(meta=meta())
+    g.add_tensor(TensorSpec(name="t_data", shape=[2, 3], dtype="bf16"))
+    g.add_operator(Operator(name="producer", op_type="matmul", outputs=["t_data"]))
+    g.add_operator(Operator(name="consumer", op_type="add", inputs=["t_data"]))
+    text = dump_dot(g, tmp_path).read_text()
+    assert '"producer" -> "t_data"' in text
+    assert '"t_data" -> "consumer"' in text
+    assert '"t_data" -> "producer"' not in text
+    assert '"consumer" -> "t_data"' not in text
