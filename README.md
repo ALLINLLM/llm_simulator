@@ -6,6 +6,8 @@
 
 - 部署性能建模（TTFT/TPOT/吞吐/显存），支持不同并发方式与框架优化
   （连续批处理、chunked prefill、TP/PP、投机解码、前缀缓存、量化）
+- MoE 稀疏架构激活参数建模（如 DeepSeek）：每 token 仅激活 top-k experts，
+  计算耗时/FLOPs 按激活参数量估算，显存仍按全量权重
 - 内置 GPU 后端目录：`910b` / `h20` / `h200` / `b200`，支持自定义规格；
   可配置 CPU 调度开销
 - 模型路径解析：本地目录 → HuggingFace → ModelScope 兜底
@@ -17,6 +19,7 @@
 ## 安装
 
 ```bash
+pip install .               # 基础安装
 pip install -e .            # 开发安装
 pip install .[hub,modelscope]  # 联网下载支持（可选）
 python -m build             # 构建 wheel (dist/llmsim-*.whl)
@@ -41,8 +44,8 @@ llmsim infershape -c examples/analyze_qwen.yaml -o out/ --expand
 llmsim gen-deploy -c examples/analyze_qwen.yaml --shell -o out/
 ```
 
-`out/` 下会生成 `report.txt` / `report.yaml` / `report.json` / `graph.json` /
-`graph.dot` / `deploy.sh`。
+`out/` 下 `analyze` 会生成 `report.txt` / `report.yaml` / `report.json` /
+`graph.json` / `graph.dot`；`deploy.sh` 由 `gen-deploy --shell` 生成。
 
 - `examples/analyze_qwen.yaml`：vLLM + H200 全特性示例（chunked prefill、
   前缀缓存、量化等开关）。把 `model` 换成 HuggingFace / ModelScope repo id
@@ -63,7 +66,7 @@ llmsim gen-deploy -c examples/analyze_qwen.yaml --shell -o out/
 
 | 需求 | 实现 | 说明 |
 | --- | --- | --- |
-| 1. 部署性能建模 + 并发/优化开关 + 部署命令 | `sim/`（engine/compute/memory）+ `deploy/` | TTFT/TPOT/吞吐/显存；chunked prefill、TP/PP、投机解码、前缀缓存、量化；`gen-deploy` 生成启动命令 |
+| 1. 部署性能建模 + 并发/优化开关 + 部署命令 | `sim/`（engine/compute/memory）+ `deploy/` | TTFT/TPOT/吞吐/显存；chunked prefill、TP/PP、投机解码、前缀缓存、量化；含 MoE 稀疏架构激活参数估算；`gen-deploy` 生成启动命令 |
 | 2. GPU 后端预设 + CPU 调度开销 | `backends/` + `config/gpu_backends.yaml`、`config/cpu_scheduler.yaml` | 内置 910B/H20/H200/B200，支持 `--gpu-yaml` 自定义 |
 | 3. model path + HF/ModelScope 只下 config.json | `model/resolver.py` | 本地目录 → HuggingFace → ModelScope 兜底，`config_only=True` |
 | 4. wheel 打包 + CLI | `pyproject.toml` + `cli/main.py` | `python -m build` 产 wheel；`llmsim` console script |
