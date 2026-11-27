@@ -67,3 +67,15 @@ def test_dot_no_collapse_for_single_layer(tmp_path):
     infer_shapes(g, batch=1, seq=8)
     text = dump_dot(g, tmp_path).read_text()
     assert "layer_more" not in text
+
+
+def test_dot_expanded_serial_layers(tmp_path):
+    g = build_graph(_layer_meta(2), tp_size=1, expand=True)
+    infer_shapes(g, batch=1, seq=8)
+    text = dump_dot(g, tmp_path).read_text()
+    assert '"layer0_resid_mlp" -> "y_mlp_l0"' in text
+    assert '"y_mlp_l0" -> "norm_pre1"' in text
+    assert '"norm_pre1" -> "x_pre_l1"' in text
+    assert '"layer1_resid_mlp" -> "y_mlp_l1"' in text
+    assert '"y_mlp_l1" -> "norm_final"' in text
+    assert "layer_more" not in text

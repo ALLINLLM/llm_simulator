@@ -91,22 +91,37 @@ def build_graph(meta: ModelMeta, *, tp_size: int = 1, expand: bool = False) -> G
             if op.name not in {o.name for o in g.operators}:
                 g.operators.append(op)
 
+    tail_stream = "y_mlp"
     if expand:
-        first = [o for o in g.operators if o.layer == "layer0"]
+        n_layers = meta.num_hidden_layers
+        layer_tpl = [o for o in g.operators if o.layer == "layer0"]
         index = next(i for i, o in enumerate(g.operators) if o.layer == "layer0")
-        g.operators = [o for o in g.operators if o.layer != "layer0"]
+        g.operators = [o for o in g.operators
+                       if o.layer != "layer0" and not (o.layer == "embed" and o.name == "norm_pre")]
         new_ops = []
-        for li in range(meta.num_hidden_layers):
-            for op in first:
+        stream = "x_embed"
+        for li in range(n_layers):
+            npre = Operator(name=f"norm_pre{li}", op_type="rmsnorm",
+                            inputs=[stream], outputs=[f"x_pre_l{li}"],
+                            attrs={"hidden": meta.hidden_size, "tp": None},
+                            layer=f"layer{li}", certainty="template")
+            npre.attrs["num_layers"] = n_layers
+            new_ops.append(npre)
+            for op in layer_tpl:
+                in_t = [("x_pre_l{}".format(li) if t == "x_pre" else f"{t}_l{li}")
+                        for t in op.inputs]
+                out_t = [f"{t}_l{li}" for t in op.outputs]
                 nop = Operator(name=op.name.replace("layer0", f"layer{li}"),
-                               op_type=op.op_type, inputs=list(op.inputs),
-                               outputs=list(op.outputs), attrs=dict(op.attrs),
-                               layer=f"layer{li}", certainty=op.certainty)
-                nop.attrs["num_layers"] = meta.num_hidden_layers
+                               op_type=op.op_type, inputs=in_t, outputs=out_t,
+                               attrs=dict(op.attrs), layer=f"layer{li}",
+                               certainty=op.certainty)
+                nop.attrs["num_layers"] = n_layers
                 new_ops.append(nop)
+            stream = f"y_mlp_l{li}"
+        tail_stream = stream
         g.operators[index:index] = new_ops
 
-    g.add_operator(Operator("norm_final", "rmsnorm", ["y_mlp"], ["y_n"],
+    g.add_operator(Operator("norm_final", "rmsnorm", [tail_stream], ["y_n"],
                             attrs={"hidden": meta.hidden_size, "tp": None},
                             layer="lm_head"))
     g.add_operator(Operator("lm_head", "lm_head", ["y_n"], ["logits"],

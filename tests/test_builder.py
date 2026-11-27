@@ -49,6 +49,24 @@ def test_expand_head_after_layers():
     assert idx_qkv < idx_head < idx_soft
 
 
+def test_expand_serial_tensors():
+    g = build_graph(dense_meta(), tp_size=1, expand=True)
+    by_name = {o.name: o for o in g.operators}
+    assert by_name["norm_pre0"].outputs == ["x_pre_l0"]
+    assert by_name["norm_pre1"].outputs == ["x_pre_l1"]
+    assert by_name["norm_pre1"].inputs == ["y_mlp_l0"]
+    assert by_name["layer0_qkv"].inputs == ["x_pre_l0"]
+    assert by_name["layer1_qkv"].inputs == ["x_pre_l1"]
+    assert by_name["layer0_resid_mlp"].outputs == ["y_mlp_l0"]
+    assert by_name["layer1_resid_mlp"].outputs == ["y_mlp_l1"]
+    norm_final = next(o for o in g.operators
+                      if o.op_type == "rmsnorm" and o.layer == "lm_head")
+    assert norm_final.inputs == ["y_mlp_l1"]
+    names = {t for o in g.operators for t in o.inputs + o.outputs}
+    assert "y_mlp_l0" in names and "y_mlp_l1" in names
+    assert "y_mlp" not in names
+
+
 def test_moe_graph():
     g = build_graph(moe_meta())
     types = [o.op_type for o in g.operators]
