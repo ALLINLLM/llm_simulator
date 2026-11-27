@@ -1,0 +1,29 @@
+import json
+from llmsim.graph.builder import build_graph
+from llmsim.graph.infershape import infer_shapes
+from llmsim.graph.dump import graph_to_dict, dump_json, dump_dot
+from llmsim.model.metadata import ModelMeta
+
+def meta():
+    return ModelMeta(architecture="YForCausalLM", model_type="y",
+                     num_hidden_layers=1, hidden_size=64, num_attention_heads=4,
+                     num_key_value_heads=2, head_dim=16, intermediate_size=256,
+                     vocab_size=500, max_position_embeddings=512)
+
+def test_graph_dict_structure(tmp_path):
+    g = build_graph(meta(), tp_size=1)
+    infer_shapes(g, batch=1, seq=8)
+    d = graph_to_dict(g)
+    assert "operators" in d and "tensors" in d and "model" in d
+    assert d["tp_size"] == 1
+
+def test_dump_json_dot(tmp_path):
+    g = build_graph(meta(), tp_size=2)
+    infer_shapes(g, batch=2, seq=16)
+    j = dump_json(g, tmp_path)
+    assert j.exists() and json.loads(j.read_text())["tp_size"] == 2
+    dot = dump_dot(g, tmp_path)
+    assert dot.exists()
+    text = dot.read_text()
+    assert text.startswith("digraph")
+    assert "qkv_proj" in text and ("->" in text)
