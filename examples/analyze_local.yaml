@@ -1,0 +1,17 @@
+# 本地模型目录示例（sglang + 910B 双卡 tp=2）
+# 可直接运行；也可以把 model 换成你自己的模型目录（需含 config.json）。
+model: "examples/models/qwen2.5-7b-instruct"   # 本地目录（含 config.json）
+backend: 910b
+cpu:
+  num_sched_cores: 16
+  sched_cost_us_per_step: 30.0
+  us_per_token_cpu: 1.5
+framework:
+  name: sglang
+  tp_size: 2
+  pp_size: 1
+  chunked_prefill: {enabled: true, chunk_size_tokens: 4096}
+  quant: fp8
+infer:
+  input_tokens: 1024
+  output_tokens: 512
