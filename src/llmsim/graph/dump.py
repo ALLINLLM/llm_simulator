@@ -40,18 +40,9 @@ def dump_dot(graph: Graph, out_dir) -> Path:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "graph.dot"
-    lines = ["digraph llmsim {"]
-    for tname, t in graph.tensors.items():
-        shape = "x".join(str(s) for s in t.shape) or "?"
-        lines.append(f'  "{tname}" [shape=box, label="{tname}\\n[{shape}] {t.dtype}"];')
-    for op in graph.operators:
-        lines.append(f'  "{op.name}" [label="{op.name}\\n{op.op_type}"];')
-        for t in op.inputs:
-            lines.append(f'  "{t}" -> "{op.name}";')
-        for t in op.outputs:
-            lines.append(f'  "{op.name}" -> "{t}";')
 
     n_layers = graph.num_layers
+    fold = None
     if not graph.expanded and n_layers and n_layers > 1:
         detail = [o for o in graph.operators if o.layer == "layer0"]
         if detail:
@@ -59,11 +50,41 @@ def dump_dot(graph: Graph, out_dir) -> Path:
             idx = graph.operators.index(exit_op)
             enter_op = graph.operators[idx + 1] if idx + 1 < len(graph.operators) else None
             if enter_op is not None:
-                collapsed = f'layer_more_{n_layers}'
-                lines.append(f'  "{collapsed}" [shape=box, style="dashed", '
-                             f'label="other layers folded\\nlayer 1..{n_layers - 1} (of {n_layers})"];')
-                lines.append(f'  "{exit_op.name}" -> "{collapsed}";')
-                lines.append(f'  "{collapsed}" -> "{enter_op.name}";')
+                stream = next((t for t in enter_op.inputs
+                               if t in set(exit_op.outputs) and t in graph.tensors),
+                              None)
+                if stream is not None:
+                    fold = {"n": n_layers, "exit": exit_op.name,
+                            "enter": enter_op.name, "stream": stream}
+
+    lines = ["digraph llmsim {"]
+    for tname, t in graph.tensors.items():
+        shape = "x".join(str(s) for s in t.shape) or "?"
+        lines.append(f'  "{tname}" [shape=box, label="{tname}\\n[{shape}] {t.dtype}"];')
+    final_name = None
+    if fold is not None:
+        t = graph.tensors[fold["stream"]]
+        final_name = f'{fold["stream"]}_final'
+        shape = "x".join(str(s) for s in t.shape) or "?"
+        lines.append(f'  "{final_name}" [shape=box, '
+                     f'label="{final_name}\\n[{shape}] {t.dtype}"];')
+
+    for op in graph.operators:
+        lines.append(f'  "{op.name}" [label="{op.name}\\n{op.op_type}"];')
+        for t in op.inputs:
+            if fold is not None and op.name == fold["enter"] and t == fold["stream"]:
+                continue
+            lines.append(f'  "{t}" -> "{op.name}";')
+        for t in op.outputs:
+            lines.append(f'  "{op.name}" -> "{t}";')
+
+    if fold is not None:
+        collapsed = f'layer_more_{fold["n"]}'
+        lines.append(f'  "{collapsed}" [shape=box, style="dashed", '
+                     f'label="other layers folded\\nlayer 1..{fold["n"] - 1} (of {fold["n"]})"];')
+        lines.append(f'  "{fold["stream"]}" -> "{collapsed}";')
+        lines.append(f'  "{collapsed}" -> "{final_name}";')
+        lines.append(f'  "{final_name}" -> "{fold["enter"]}";')
     lines.append("}")
     path.write_text("\n".join(lines))
     return path

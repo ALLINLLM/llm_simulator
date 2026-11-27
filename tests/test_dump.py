@@ -54,8 +54,12 @@ def test_dot_collapsed_other_layers(tmp_path):
     text = dump_dot(g, tmp_path).read_text()
     assert all(ord(c) < 128 for c in text)
     assert "of 3" in text and "layer 1..2" in text
-    assert '"layer0_resid_mlp" -> "layer_more_3"' in text
-    assert '"layer_more_3" -> "norm_final"' in text
+    assert '"layer0_resid_mlp" -> "y_mlp"' in text
+    assert '"y_mlp" -> "layer_more_3"' in text
+    assert '"layer_more_3" -> "y_mlp_final"' in text
+    assert '"y_mlp_final" -> "norm_final"' in text
+    assert '"y_mlp" -> "norm_final"' not in text
+    assert '"y_mlp_final" [shape=box' in text
 
 
 def test_dot_no_collapse_for_single_layer(tmp_path):
