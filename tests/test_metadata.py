@@ -1,5 +1,5 @@
 import pytest
-from llmsim.model.metadata import extract_model_meta, estimate_num_params, dtype_from_config
+from llmsim.model.metadata import extract_model_meta, estimate_num_params, estimate_active_params, dtype_from_config
 
 LLAMA = {
     "architectures": ["LlamaForCausalLM"],
@@ -59,3 +59,12 @@ def test_params_moe_less_than_dense():
                     "moe_intermediate_size": 11008 // 4})
     moe = extract_model_meta(moe_cfg)
     assert estimate_num_params(moe) < estimate_num_params(dense)
+
+def test_active_params_dense_equals_total_and_moe_less():
+    m1 = extract_model_meta(LLAMA)
+    assert estimate_active_params(m1) == estimate_num_params(m1)
+    moe_cfg = dict(LLAMA)
+    moe_cfg.update({"num_local_experts": 8, "num_experts_per_tok": 2,
+                    "moe_intermediate_size": 11008 // 4})
+    m2 = extract_model_meta(moe_cfg)
+    assert estimate_active_params(m2) < estimate_num_params(m2)

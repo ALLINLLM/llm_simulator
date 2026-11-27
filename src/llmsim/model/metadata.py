@@ -118,3 +118,23 @@ def estimate_num_params(meta: ModelMeta) -> int:
     per_layer = attn_per_layer + mlp_per_layer + norm_per_layer
     total = meta.vocab_size * h + per_layer * meta.num_hidden_layers + h
     return int(total)
+
+
+def estimate_active_params(meta: ModelMeta) -> int:
+    h = meta.hidden_size
+    ih = meta.intermediate_size
+    nh, nkv = meta.num_attention_heads, meta.num_key_value_heads
+    kv_ratio = nkv / nh
+    attn_per_layer = h * (h + 2 * h * kv_ratio) + h * h
+    norm_per_layer = 2 * h
+    if not meta.is_moe:
+        per_layer = attn_per_layer + 3 * h * ih + norm_per_layer
+        return meta.vocab_size * h + per_layer * meta.num_hidden_layers + h
+    mi = meta.moe_intermediate_size or ih
+    experts = meta.num_experts or 0
+    topk = max(1, min(meta.num_experts_per_tok or 1, experts)) if experts else 1
+    per_expert = 3 * h * mi
+    router = h * max(experts, 1)
+    shared = 3 * h * ih * meta.num_shared_experts if (meta.num_shared_experts or 0) > 0 else 0
+    per_layer = attn_per_layer + per_expert * topk + router + shared + norm_per_layer
+    return meta.vocab_size * h + per_layer * meta.num_hidden_layers + h
