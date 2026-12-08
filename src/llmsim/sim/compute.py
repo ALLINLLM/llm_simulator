@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..backends import CpuOverheadSpec, GPUSpec
+from ..graph.infershape import compute_flops_graph, graph_flops_by_kind, infer_shapes
+from ..model.metadata import DTYPE_BYTES, ModelMeta
+from .memory import load_calibration
+from ..config.config import FrameworkConfig, InferConfig
+
+
+@dataclass
+class ComputeResult:
+    prefill_flops: int
+    decode_flops_per_token: float
+    prefill_time_s: float
+    decode_step_time_s: float
+    throughput_tps: float
+    ttft_s: float
+    tpot_ms: float
+    gpu_bound: bool
+    reasoning_tokens: int = 0
+    answer_tokens: int = 0
+    think_time_s: float = 0.0
+    answer_time_s: float = 0.0
+    hardware: object = None
+    comm_time_s: float = 0.0
+
+
+def _utilization(fw: FrameworkConfig, gpu: GPUSpec, calib: dict) -> float:
+    util = calib.get("utilization", {})
+    base = float(util.get("default", 0.45))
+    base = float(util.get("per_framework", {}).get(fw.framework, base))
+    base = float(util.get("per_backend", {}).get(gpu.name, base))
+    if fw.parallel.pp_size > 1:
+        base *= float(calib.get("pp", {}).get("util_penalty", 0.9))
+    return base
+
+
+def _bw(meta, fw, gpu, hardware) -> float:
+    if hardware is not None and hardware.interconnect_bw_gbps > 0:
+        return hardware.interconnect_bw_gbps
+    return gpu.interconnect_bw_gbps
+
+
+def _comm_seconds(meta, fw, gpu, hardware, calib, tokens: int) -> float:
+    par = fw.parallel
+    if par.cp_size > 1 and par.cp_mode in ("dcp", "pcp"):
+        div = par.cp_size
+    else:
+        return 0.0
+    coef = float(calib.get("parallel", {}).get("gather_coef", 2.0))
+    b = max(int(tokens), 1) * meta.hidden_size * DTYPE_BYTES.get(fw.quant, 2.0)
+    comm_bytes = coef * b * (div - 1) / div
+    bw = _bw(meta, fw, gpu, hardware)
+    return comm_bytes / (bw * 1e9) if bw > 0 else 0.0
+
+
+def _graph_flops(graph: "Graph", tokens: int, kv_len: int | None = None,
+                 tp: int = 1, ep: int = 1, calib: dict | None = None) -> float:
+    """graph 驱动单 request 单卡 FLOPs（req 17 / Task 5）。
+
+    build_graph(meta, tp_size=tp, expand=False) → infer_shapes（fresh 图）→
+    compute_flops_graph(tp=, ep=)（内部已完成 ÷tp/÷ep，调用方不再除）。
+    attention_coef 校准仅作用于 attention 部分。
+    """
+    calib = calib or {}
+    infer_shapes(graph, batch=1, seq=max(int(tokens or 1), 1))
+    a_coef = float(calib.get("attention_coef", 1.0))
+    total = compute_flops_graph(graph, tokens=tokens, kv_len=kv_len, tp=tp, ep=ep)
+    attn = graph_flops_by_kind(graph, tokens=tokens, kv_len=kv_len,
+                               tp=tp, ep=ep).get("attention", 0.0)
+    return float(total - attn + a_coef * attn)
+
+
+def _flops_prefill(graph: "Graph", input_tokens: int, num_requests: int, calib: dict,
+                   tp: int = 1, ep: int = 1) -> int:
+    """prefill：graph 驱动（每 request 每 GPU）* request 数。"""
+    per_req = _graph_flops(graph, max(int(input_tokens), 1), None, max(tp, 1), max(ep, 1), calib)
+    return int(per_req * max(int(num_requests), 1))
+
+
+def _flops_decode_token(graph: "Graph", calib: dict, tp: int = 1, kv_len: int = 1,
+                        ep: int = 1) -> float:
+    """decode 每 token：graph 驱动（单 token 每 request 每 GPU）。"""
+    return _graph_flops(graph, 1, max(kv_len, 1), max(tp, 1), max(ep, 1), calib)
+
+
+def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
+                     cpu: CpuOverheadSpec, infer: InferConfig, calib: dict | None = None,
+                     mem=None, hardware=None) -> ComputeResult:
+    calib = calib or load_calibration()
+    if hardware is None:
+        hardware = getattr(fw, "hardware", None)
+    util = _utilization(fw, gpu, calib)
+    tflops = gpu.effective_tflops(fw.quant) * util * 1e12
+
+    par = fw.parallel
+    dp = max(par.dp_size, 1)
+    cp = max(par.cp_size, 1)
+    ep = max(par.ep_size, 1)
+
+    num_req = fw.batch.num_requests
+    input_tokens = infer.input_tokens
+    output_tokens = infer.output_tokens
+
+    smp = fw.sampling
+    reasoning_tokens = max(int(getattr(smp, "reasoning_tokens", 0)), 0)
+    system_tokens = max(int(getattr(smp, "system_tokens", 0)), 0)
+    answer_tokens = output_tokens
+    prefill_input = input_tokens + system_tokens + reasoning_tokens
+
+    eff_input = prefill_input
+    if fw.prefix_caching.enabled:
+        save = float(calib.get("prefix_caching", {}).get("save_ratio", 0.9))
+        eff_input = max(1, int(prefill_input * (1 - fw.prefix_caching.prefix_hit_ratio * save)))
+
+    num_req_replicas = max(1, -(-num_req // dp))  # ceil per-replica request subset
+    eff_batch = min(num_req_replicas, fw.batch.max_num_seqs) or 1
+
+    prefill_flops = _flops_prefill(archprofile_obj.graph, eff_input, num_req_replicas, calib,
+                                   tp=par.tp_size, ep=ep)
+    if par.cp_mode in ("dcp", "pcp"):
+        prefill_flops = int(prefill_flops / cp)
+
+    kv_base = input_tokens + system_tokens
+    # decode 用平均 KV 长度（摊薄首 token 后的均值），至少 1
+    per_tok = _flops_decode_token(archprofile_obj.graph, calib, tp=par.tp_size,
+                                  kv_len=max(kv_base + output_tokens // 2, 1), ep=ep)
+    if par.cp_mode == "dcp":
+        per_tok = per_tok / cp
+
+    prefill_time_s = prefill_flops / tflops
+    comm_prefill = _comm_seconds(meta, fw, gpu, hardware, calib, eff_input)
+    prefill_time_s += comm_prefill
+
+    t_gpu_decode_step = per_tok * eff_batch / tflops
+    comm_decode = _comm_seconds(meta, fw, gpu, hardware, calib, eff_batch)
+    t_gpu_decode_step += comm_decode
+    t_cpu_decode_step = cpu.per_token_cpu_seconds() * eff_batch + cpu.sched_step_seconds()
+    decode_step_time_s = max(t_gpu_decode_step, t_cpu_decode_step)
+    gpu_bound = t_gpu_decode_step >= t_cpu_decode_step
+
+    if calib.get("decode_weights_bounded", True):
+        param_bytes = archprofile_obj.spec.weight_stats.total_params * DTYPE_BYTES.get(fw.quant, 2.0) / fw.tp_size / max(fw.pp_size, 1)
+        t_stream = param_bytes / (gpu.mem_bw_gbps * 1e9)
+        decode_step_time_s = max(decode_step_time_s, t_stream * eff_batch)
+        if decode_step_time_s >= t_cpu_decode_step:
+            gpu_bound = True
+
+    if fw.spec_decode.enabled:
+        hr = fw.spec_decode.draft_hit_rate
+        max_speedup = float(calib.get("spec_decode", {}).get("max_speedup", 3.0))
+        speedup = min(max(1.0, hr * fw.spec_decode.num_spec_tokens), max_speedup)
+        decode_step_time_s /= speedup
+
+    per_req_decode = decode_step_time_s / eff_batch
+    throughput_tps = dp * eff_batch / max(decode_step_time_s, 1e-12)  # DP replicas in parallel
+
+    chunk = fw.chunked_prefill.chunk_size_tokens if fw.chunked_prefill.enabled else eff_input
+    first_chunk_flops = _flops_prefill(archprofile_obj.graph, min(chunk, eff_input), max(num_req_replicas, 1), calib,
+                                       tp=par.tp_size, ep=ep)
+    first_chunk_time = first_chunk_flops / tflops
+    queue_wait = first_chunk_time * max(0, num_req_replicas - 1)
+    ttft_s = first_chunk_time + queue_wait
+
+    if reasoning_tokens > 0:
+        think_flops = _flops_prefill(archprofile_obj.graph, max(1, system_tokens + reasoning_tokens),
+                                     max(num_req_replicas, 1), calib, tp=par.tp_size, ep=ep)
+        think_time_s = think_flops / tflops
+        ans_flops = _flops_prefill(archprofile_obj.graph, prefill_input, max(num_req_replicas, 1), calib,
+                                   tp=par.tp_size, ep=ep)
+        answer_time_s = (ans_flops - think_flops) / tflops
+    else:
+        think_time_s = answer_time_s = 0.0
+
+    return ComputeResult(
+        prefill_flops=prefill_flops,
+        decode_flops_per_token=per_tok,
+        prefill_time_s=prefill_time_s,
+        decode_step_time_s=decode_step_time_s,
+        throughput_tps=throughput_tps,
+        ttft_s=ttft_s,
+        tpot_ms=per_req_decode * 1000.0,
+        gpu_bound=gpu_bound,
+        reasoning_tokens=reasoning_tokens,
+        answer_tokens=answer_tokens,
+        think_time_s=think_time_s,
+        answer_time_s=answer_time_s,
+        hardware=hardware,
+        comm_time_s=comm_prefill + comm_decode,
+    )

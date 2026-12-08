@@ -1,0 +1,109 @@
+from __future__ import annotations
+from functools import reduce
+
+from .base_operator import OperatorSpec
+from ...comm.quant import DTYPE_BYTES
+
+
+class NormOp(OperatorSpec):
+    kernel: str = "norm"
+    def infer_shapes(self, in_shapes):
+        return list(in_shapes[:len(self.outputs)])
+
+    def infer_flops(self, in_shapes, ctx=None):
+        b, s, h = in_shapes[0]
+        return 2.0 * b * (ctx.get("tokens", s) if ctx else s) * h
+
+
+class ActivationOp(OperatorSpec):
+    """gelu/attn_sink…：原样；silu_mul：末维减半；residual_add：取输入 1。"""
+    kernel: str = "activation"
+    def infer_shapes(self, in_shapes):
+        if self.op_type == "silu_mul":
+            a = in_shapes[0]
+            if len(a) >= 3:
+                return [[a[0], a[1], a[2] // 2]]
+            return [list(a)]
+        if self.op_type == "residual_add":
+            return [list(in_shapes[1])]
+        return [list(in_shapes[0])]
+
+    def infer_flops(self, in_shapes, ctx=None):
+        b, s, h = in_shapes[0]
+        return 2.0 * b * (ctx.get("tokens", s) if ctx else s) * h
+
+
+class RotaryEmbeddingOp(OperatorSpec):
+    kernel: str = "rope"
+    """rotary"""
+    def infer_shapes(self, in_shapes):
+        return list(in_shapes[1:3])
+
+    def infer_flops(self, in_shapes, ctx=None):
+        return 0
+    
+    def infer_memory(self, in_shapes: list[list[int]], in_dtypes: list[str],
+                         out_shapes: list[list[int]], out_dtypes: list[str]) -> int:
+        """访存量（R19）：读入+写出字节；带权重的子类并入 attrs weight_dims×weight_dtype。"""
+        super().infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)
+        total = 0.0
+        for shp, dt in zip(in_shapes[:3], in_dtypes[:3]):
+            if shp:
+                total += reduce(lambda x, y: x * y, shp) * DTYPE_BYTES.get(dt, 2.0)
+        # weight
+        b,s = in_shapes[1][:2]
+        rt_weight_shapes = [b*s, in_shapes[3][-1]]
+        total += reduce(lambda x, y: x * y, rt_weight_shapes) * DTYPE_BYTES.get(in_dtypes[2], 2.0)
+        for shp, dt in zip(out_shapes, out_dtypes):
+            if shp:
+                total += reduce(lambda x, y: x * y, shp) * DTYPE_BYTES.get(dt, 2.0)
+        return int(total)
+
+
+class IoOp(OperatorSpec):
+    """embedding/compressor/indexer/hc 等：逐 op_type 固定形状，缺省原样。"""
+    kernel: str = "io"
+    def infer_shapes(self, in_shapes):
+        a = in_shapes[0]
+        b, s = self._b_s(in_shapes)
+        op = self.op_type
+        if op == "embedding":
+            hidden = in_shapes[1][-1]
+            return [[b, s, hidden]]
+        if op == "indexer_q" or op == "indexer_k":
+            heads = int(self.attrs.get("heads") or 0)
+            hd = int(self.attrs.get("head_dim") or 0)
+            return [[b, s, heads * hd]]
+        if op == "indexer_score":
+            return [[b, s, s]]
+        if op == "indexer_topk":
+            return [[b, s, int(self.attrs.get("topk") or 0)]]
+        if op == "compressor_csa":
+            r = int(self.attrs.get("ratio") or 1)
+            return [[b, s // max(r, 1), 2 * int(self.attrs.get("head_dim") or 0)]]
+        if op == "compressor_hca":
+            r = int(self.attrs.get("ratio") or 1)
+            return [[b, s // max(r, 1), int(self.attrs.get("head_dim") or 0)]]
+        if op == "hc_expand":
+            mult = int(self.attrs.get("hc_mult") or 0)
+            hidden = int(self.attrs.get("hidden") or 0)
+            return [[b, s, mult, hidden]]
+        if op in ("hc_collapse", "o_b", "mtp_block", "hyper_head"):
+            hidden = int(self.attrs.get("hidden") or a[-1])
+            return [[b, s, hidden]]
+        if op == "grouped_o_a":
+            return [[b, s, int(self.attrs.get("out_dim") or 0)]]
+        if op == "split":
+            assert len(in_shapes) == 1, "only support one input"
+            axis = self.attrs.get("axis", -1)
+            if axis < 0:
+                axis += len(in_shapes[0])
+            split_ratio = self.attrs.get("split_ratio", [1])
+            axis_sum = reduce(lambda x,y:x+y, split_ratio)
+            results = [a[:axis] + [int((a[axis]*r)/axis_sum)] + a[axis+1:] for r in split_ratio]
+            return results
+        
+        return [list(a)]
+
+    def infer_flops(self, in_shapes, ctx=None):
+        return 0

@@ -1,0 +1,100 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from llmsim import __version__
+from llmsim.backends import load_gpu_catalog
+from llmsim.deploy.generator import gen_deploy
+from llmsim.engine import SIMEngine
+import faulthandler
+faulthandler.enable()
+
+
+def _cmd_analyze(args) -> int:
+    sim_engine = SIMEngine(config=args.config, gpu_yaml=args.gpu_yaml, cpu_yaml=args.cpu_yaml, expand=args.expand, outdir=args.outdir)
+    return sim_engine.write_outputs()
+
+def _cmd_list_backends(args) -> int:
+    print("known GPU backends:")
+    catalog = load_gpu_catalog(getattr(args, "gpu_yaml", None))
+    for name in sorted(catalog):
+        spec = catalog[name]
+        print(f"  {name:<8} {spec.name:<14} "
+              f"{spec.tflops_bf16:>7.0f} TFLOPS  {spec.mem_bw_gbps:>5.0f} GB/s  "
+              f"{spec.vram_per_card_gb:>5.1f} GB")
+    return 0
+
+def _cmd_infershape(args) -> int:
+    sim_engine = SIMEngine(config=args.config, gpu_yaml=args.gpu_yaml,
+                           cpu_yaml=args.cpu_yaml, expand=args.expand,
+                           outdir=args.outdir)
+    return sim_engine.write_graph()
+
+def _cmd_gen_deploy(args) -> int:
+    sim_engine = SIMEngine(config=args.config, gpu_yaml=args.gpu_yaml, cpu_yaml=args.cpu_yaml, expand=args.expand, outdir=args.outdir)
+    plan = gen_deploy(sim_engine.sim_worker.cfg.get("model"), sim_engine.sim_worker.meta,
+                      sim_engine.sim_worker.sc.framework, framework=args.framework,
+                      total_params=sim_engine.sim_worker.archprofile_obj.spec.weight_stats.total_params)
+    print("=" * 60)
+    print(f"framework: {plan.framework}")
+    print("command:")
+    print("  " + plan.command)
+    for n in plan.notes:
+        print(f"# {n}")
+    if args.shell:
+        outdir = Path(args.outdir)
+        outdir.mkdir(parents=True, exist_ok=True)
+        sh = outdir / "deploy.sh"
+        sh.write_text(f"#!/usr/bin/env bash\n{plan.command}\n"
+                      + "".join(f"# {n}\n" for n in plan.notes))
+        print(f"[written] {sh}")
+    return 0
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="llmsim",
+        description="LLM deployment modeling & analysis for vLLM/sglang")
+    p.add_argument("--version", action="version", version=f"llmsim {__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    a = sub.add_parser("analyze", help="run full analysis (report + graph)")
+    a.add_argument("-c", "--config", required=True)
+    a.add_argument("-o", "--outdir", default=".")
+    a.add_argument("--expand", action="store_true")
+    a.add_argument("--gpu-yaml")
+    a.add_argument("--cpu-yaml")
+    a.set_defaults(func=_cmd_analyze)
+
+    i = sub.add_parser("infershape", help="build graph and dump graph.json only")
+    i.add_argument("-c", "--config", required=True)
+    i.add_argument("-o", "--outdir", default=".")
+    i.add_argument("--expand", action="store_true")
+    i.add_argument("--gpu-yaml")
+    i.add_argument("--cpu-yaml")
+    i.set_defaults(func=_cmd_infershape)
+
+    l = sub.add_parser("list-backends", help="list known GPU backends")
+    l.add_argument("--gpu-yaml")
+    l.set_defaults(func=_cmd_list_backends)
+
+    d = sub.add_parser("gen-deploy", help="generate vLLM/sglang launch command")
+    d.add_argument("-c", "--config", required=True)
+    d.add_argument("--framework", choices=["vllm", "sglang"], default=None)
+    d.add_argument("--shell", action="store_true")
+    d.add_argument("-o", "--outdir", default=".")
+    d.add_argument("--expand", action="store_true")
+    d.add_argument("--gpu-yaml")
+    d.add_argument("--cpu-yaml")
+    d.set_defaults(func=_cmd_gen_deploy)
+    return p
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,9 @@
+# examples/analyze_deepseek_v3_ep.yaml (MoE EP over whole world; tp*pp*cp = ep)
+model: "examples/models/deepseek-v3"
+backend: h200
+framework:
+  name: vllm
+  parallel: {tp_size: 8, pp_size: 1, cp_size: 1, ep_size: 8}     # ep == world(8)
+  quant: fp8
+  batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
+infer: {input_tokens: 2048, output_tokens: 512}

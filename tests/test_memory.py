@@ -1,0 +1,138 @@
+# tests/test_memory.py
+import pytest
+
+from helpers import make_profile
+from llmsim.backends import GPUSpec, get_gpu
+from llmsim.config.config import (BatchConfig, ChunkedPrefillConfig, FrameworkConfig,
+                                  SamplingConfig, framework_from_dict)
+from llmsim.model.metadata import extract_model_meta, ModelMeta
+from llmsim.sim.memory import compute_memory, load_calibration
+
+GPU = GPUSpec(name="h200", tflops_bf16=989.0, tflops_fp16=989.0,
+              mem_bw_gbps=3350.0, vram_per_card_gb=141.0)
+
+V3 = {
+    "architectures": ["DeepseekV3ForCausalLM"], "model_type": "deepseek_v3",
+    "num_hidden_layers": 61, "hidden_size": 7168, "num_attention_heads": 128,
+    "num_key_value_heads": 128, "vocab_size": 129280, "intermediate_size": 18432,
+    "moe_intermediate_size": 2048, "n_routed_experts": 256, "n_shared_experts": 1,
+    "num_experts_per_tok": 8, "first_k_dense_replace": 3, "num_nextn_predict_layers": 1,
+    "kv_lora_rank": 512, "q_lora_rank": 1536, "qk_nope_head_dim": 128,
+    "qk_rope_head_dim": 64, "v_head_dim": 128,
+    "quantization_config": {"quant_method": "fp8", "weight_block_size": [128, 128],
+                            "scale_fmt": "ue8m0"},
+}
+
+
+def profile(**over):
+    cfg = {"architectures": ["LlamaForCausalLM"], "model_type": "llama",
+           "num_hidden_layers": 4, "hidden_size": 256, "num_attention_heads": 8,
+           "num_key_value_heads": 4, "head_dim": 32, "intermediate_size": 1024,
+           "vocab_size": 2000, "max_position_embeddings": 512}
+    cfg.update(over)
+    return make_profile(extract_model_meta(cfg))
+
+
+def mem(prof, fw=None):
+    return compute_memory(prof, prof.meta, fw or FrameworkConfig(), GPU)
+
+
+def test_weights_scale():
+    m = mem(profile())
+    assert m.weights_gb > 0 and m.kv_cache_gb > 0
+
+
+def test_tp_pp_split_weights_kv():
+    p = profile()
+    m1, m4 = mem(p, FrameworkConfig(tp_size=1)), mem(p, FrameworkConfig(tp_size=4))
+    assert m4.weights_gb < m1.weights_gb and m4.kv_cache_gb < m1.kv_cache_gb
+    a, b = mem(p, FrameworkConfig(pp_size=1)), mem(p, FrameworkConfig(pp_size=2))
+    assert b.weights_gb < a.weights_gb and b.kv_cache_gb < a.kv_cache_gb
+
+
+def test_chunked_reduces_activation():
+    p = profile()
+    a = mem(p, FrameworkConfig(chunked_prefill=ChunkedPrefillConfig(enabled=False)))
+    b = mem(p, FrameworkConfig(chunked_prefill=ChunkedPrefillConfig(
+        enabled=True, chunk_size_tokens=256)))
+    assert b.activation_gb < a.activation_gb
+
+
+def test_cards_needed():
+    p = profile()
+    fw = FrameworkConfig(batch=BatchConfig(max_num_seqs=4, num_requests=4),
+                         chunked_prefill=ChunkedPrefillConfig(enabled=True,
+                                                              chunk_size_tokens=128))
+    m = mem(p, fw)
+    assert m.fits_single is True and m.cards_needed == 1
+
+
+def test_calibration_loads():
+    c = load_calibration()
+    assert "utilization" in c and "dtype_bytes" in c
+
+
+def test_dp_replicates_and_sp_folds_into_tp():
+    p = profile()
+    a = mem(p, FrameworkConfig(tp_size=1, dp_size=1))
+    b = mem(p, FrameworkConfig(tp_size=1, dp_size=4))
+    assert b.weights_gb == pytest.approx(a.weights_gb, rel=1e-9)
+    assert b.per_card_detail["total_cards"] == 4
+    a = mem(p, FrameworkConfig(tp_size=1))
+    b = mem(p, FrameworkConfig(tp_size=4))
+    assert b.activation_gb == pytest.approx(a.activation_gb / 4, rel=1e-9)
+    assert b.kv_cache_gb < a.kv_cache_gb
+
+
+def test_dcp_splits_kv_pcp_not():
+    p = profile()
+    a = mem(p, FrameworkConfig(tp_size=1, cp_mode="dcp", cp_size=1))
+    b = mem(p, FrameworkConfig(tp_size=1, cp_mode="dcp", cp_size=4))
+    assert b.kv_cache_gb == pytest.approx(a.kv_cache_gb / 4, rel=1e-9)
+    a = mem(p, FrameworkConfig(tp_size=1, cp_mode="pcp", cp_size=1))
+    b = mem(p, FrameworkConfig(tp_size=1, cp_mode="pcp", cp_size=4))
+    assert b.kv_cache_gb == pytest.approx(a.kv_cache_gb, rel=1e-9)
+
+
+def test_memory_uses_checkpoint_fp8_by_default():
+    prof = make_profile(extract_model_meta(V3))
+    fw = framework_from_dict({})
+    fw.quant = prof.meta.quant.method
+    m = mem(prof, fw)
+    ws = prof.spec.weight_stats
+    assert m.weights_gb == pytest.approx(
+        ws.bytes_with_quant("fp8") / fw.tp_size / fw.pp_size / 1e9, rel=1e-6)
+    assert m.per_card_detail["dtype_bytes"] == 1.0
+    # fp8 权重（mla/dense_ffn/routed_experts/mtp）须显著低于 bf16 等效
+    assert ws.total_bytes < ws.total_params * 2.0 * 0.99
+
+
+def test_memory_kv_cache_deepseek_latent():
+    prof = make_profile(extract_model_meta(V3))
+    fw = framework_from_dict({"quant": "fp8"})
+    m = mem(prof, fw)
+    expect = (512 + 64) * 61 * 1.0 * fw.batch.max_num_seqs \
+        * prof.meta.max_position_embeddings / 1e9
+    assert m.kv_cache_gb == pytest.approx(expect)
+    assert m.per_card_detail["kv_bytes_per_token"] == pytest.approx((512 + 64) * 61 * 1.0)
+
+
+def test_ep_splits_expert_weights_only():
+    prof = make_profile(extract_model_meta(V3))
+    fw8 = framework_from_dict({"quant": "fp8", "parallel": {"tp_size": 8, "ep_size": 8}})
+    m_ep = mem(prof, fw8)
+    m_serial = mem(prof, framework_from_dict({"quant": "fp8"}))
+    expt, nonexpt = prof.spec.weight_stats.expert_share("fp8")
+    assert expt > 0    # routed_experts 组件存在（"expert" 命中组件名）
+    expect = (expt / 8 + nonexpt / 8 / 1) / 1e9
+    assert m_ep.weights_gb == pytest.approx(expect, rel=1e-6)
+    assert m_ep.weights_gb < m_serial.weights_gb
+
+
+def test_beam_width_multiplies_kv_and_traffic_exposed():
+    p = profile()
+    a = mem(p, FrameworkConfig(sampling=SamplingConfig(beam_width=1)))
+    b = mem(p, FrameworkConfig(sampling=SamplingConfig(beam_width=4)))
+    assert b.kv_cache_gb == pytest.approx(a.kv_cache_gb * 4, rel=1e-9)
+    prof = make_profile(extract_model_meta(V3))
+    assert mem(prof, framework_from_dict({"quant": "fp8"})).traffic_gb >= 0

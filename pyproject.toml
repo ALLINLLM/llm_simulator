@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llmsim"
+version = "0.1.0"
+description = "LLM deployment modeling/analysis for vLLM & sglang: perf estimate, graph/infershape, deploy cmd generation"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pyyaml>=6.0"]
+
+[project.optional-dependencies]
+hub = ["huggingface_hub>=0.23"]
+modelscope = ["modelscope>=1.15"]
+trace = ["torch>=2.1"]
+dev = ["pytest>=7.4", "build>=1.0"]
+
+[project.scripts]
+llmsim = "llmsim.cli.main:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+llmsim = ["config/*.yaml"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+markers = [
+  "network: requires network (hf/modelscope)",
+  "trace: requires torch + local model",
+]

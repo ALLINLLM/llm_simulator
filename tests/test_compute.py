@@ -1,0 +1,156 @@
+# tests/test_compute.py
+import pytest
+
+from helpers import make_profile
+from llmsim.backends import get_gpu, CpuOverheadSpec
+from llmsim.config.config import (FrameworkConfig, HardwareConfig, InferConfig,
+                                  SamplingConfig, SpecDecodeConfig, PrefixCachingConfig)
+from llmsim.model.metadata import extract_model_meta, ModelMeta
+from llmsim.sim.compute import compute_estimate
+
+
+def profile(**over):
+    cfg = {"architectures": ["LlamaForCausalLM"], "model_type": "llama",
+           "num_hidden_layers": 2, "hidden_size": 128, "num_attention_heads": 8,
+           "num_key_value_heads": 4, "head_dim": 16, "intermediate_size": 512,
+           "vocab_size": 1000, "max_position_embeddings": 1024}
+    cfg.update(over)
+    return make_profile(extract_model_meta(cfg))
+
+
+def est(prof, fw=None, infer=None, **kw):
+    return compute_estimate(prof, prof.meta, fw or FrameworkConfig(), get_gpu("h200"),
+                            CpuOverheadSpec(), infer or InferConfig(32, 16), **kw)
+
+
+def test_basic_result_positive():
+    r = est(profile(), infer=InferConfig(64, 32))
+    assert r.ttft_s > 0 and r.tpot_ms > 0 and r.throughput_tps > 0 and r.prefill_flops > 0
+
+
+def test_faster_gpu_faster():
+    fw = FrameworkConfig()
+    p = profile()
+    from llmsim.backends import get_gpu as gg
+    r1 = compute_estimate(p, p.meta, fw, gg("h200"), CpuOverheadSpec(), InferConfig(32, 16))
+    r2 = compute_estimate(p, p.meta, fw, gg("b200"), CpuOverheadSpec(), InferConfig(32, 16))
+    assert r2.prefill_time_s < r1.prefill_time_s
+
+
+def test_cpu_overhead_adds():
+    p = profile()
+    r1 = compute_estimate(p, p.meta, FrameworkConfig(), get_gpu("h200"),
+                          CpuOverheadSpec(us_per_token_cpu=0.01), InferConfig(32, 16))
+    r2 = compute_estimate(p, p.meta, FrameworkConfig(), get_gpu("h200"),
+                          CpuOverheadSpec(us_per_token_cpu=100.0), InferConfig(32, 16))
+    assert r2.tpot_ms > r1.tpot_ms or r2.throughput_tps <= r1.throughput_tps
+
+
+def test_spec_decode_speedup():
+    p = profile()
+    base = est(p)
+    sp = FrameworkConfig(spec_decode=SpecDecodeConfig(enabled=True, num_spec_tokens=4,
+                                                      draft_hit_rate=0.9))
+    assert est(p, sp, InferConfig(32, 64)).tpot_ms < base.tpot_ms
+
+
+def test_prefix_caching_reduces_prefill():
+    p = profile()
+    pc = FrameworkConfig(prefix_caching=PrefixCachingConfig(enabled=True,
+                                                            prefix_hit_ratio=0.5))
+    assert est(p, pc, InferConfig(64, 16)).prefill_time_s < est(p, infer=InferConfig(64, 16)).prefill_time_s
+
+
+def test_tp_reduces_time_and_scales_prefill():
+    p = profile()
+    r1 = est(p, FrameworkConfig(tp_size=1), InferConfig(64, 32))
+    r2 = est(p, FrameworkConfig(tp_size=2), InferConfig(64, 32))
+    assert r2.prefill_time_s < r1.prefill_time_s
+    assert r2.prefill_flops < r1.prefill_flops and r2.ttft_s < r1.ttft_s
+
+
+def test_reasoning_tokens_add_to_prefill():
+    p = profile()
+    fw = FrameworkConfig(sampling=SamplingConfig(reasoning_tokens=64, system_tokens=8))
+    rs = est(p, fw, InferConfig(32, 16))
+    assert rs.prefill_time_s > est(p, infer=InferConfig(32, 16)).prefill_time_s
+    assert rs.reasoning_tokens == 64 and rs.answer_tokens == 16
+
+
+def test_moe_decode_flops_bounded_by_active():
+    p = profile(num_local_experts=4, num_experts_per_tok=2, moe_intermediate_size=128)
+    r = est(p)
+    dense = est(profile())
+    assert r.decode_flops_per_token < dense.decode_flops_per_token
+
+
+def test_sp_dp_cp_ep_parallelism():
+    p = profile()
+    assert FrameworkConfig(tp_size=2).parallel.sp_size == 2
+    r1 = est(p, FrameworkConfig(tp_size=1), InferConfig(64, 32))
+    r2 = est(p, FrameworkConfig(tp_size=2), InferConfig(64, 32))
+    assert r2.prefill_time_s < r1.prefill_time_s
+    r1 = est(p, FrameworkConfig(tp_size=1, dp_size=1), InferConfig(32, 16))
+    r4 = est(p, FrameworkConfig(tp_size=1, dp_size=4), InferConfig(32, 16))
+    assert r4.throughput_tps > r1.throughput_tps
+    r1 = est(p, FrameworkConfig(cp_mode="pcp", cp_size=1), InferConfig(64, 32))
+    r4 = est(p, FrameworkConfig(cp_mode="pcp", cp_size=4), InferConfig(64, 32))
+    assert r4.prefill_time_s < r1.prefill_time_s
+    r1 = est(p, FrameworkConfig(cp_mode="dcp", cp_size=1), InferConfig(64, 32))
+    r4 = est(p, FrameworkConfig(cp_mode="dcp", cp_size=4), InferConfig(64, 32))
+    assert r4.prefill_flops < r1.prefill_flops
+
+
+def test_ep_splits_expert_flops():
+    p = profile(num_hidden_layers=2, hidden_size=64, num_attention_heads=4,
+                num_key_value_heads=4, intermediate_size=128, moe_intermediate_size=32,
+                n_routed_experts=16, n_shared_experts=1, num_experts_per_tok=2,
+                first_k_dense_replace=0, kv_lora_rank=8, q_lora_rank=16,
+                qk_nope_head_dim=8, qk_rope_head_dim=4, v_head_dim=8,
+                architectures=["DeepseekV3ForCausalLM"], model_type="deepseek_v3")
+    serial = est(p, FrameworkConfig(tp_size=1), InferConfig(64, 32))
+    ep = est(p, FrameworkConfig(tp_size=8, ep_size=8), InferConfig(64, 32))
+    assert ep.prefill_flops < serial.prefill_flops
+
+
+def test_comm_time_added_for_cp_only():
+    p = profile()
+    hw = HardwareConfig(interconnect_bw_gbps=100)
+    r1 = est(p, FrameworkConfig(cp_mode="dcp", cp_size=1), InferConfig(64, 32), hardware=hw)
+    r4 = est(p, FrameworkConfig(cp_mode="dcp", cp_size=4), InferConfig(64, 32), hardware=hw)
+    assert r4.comm_time_s > r1.comm_time_s
+
+
+def test_graph_flops_matches_hand_formula():
+    from llmsim.graph.infershape import compute_flops_graph
+    prof = make_profile(extract_model_meta({
+        "architectures": ["LlamaForCausalLM"], "model_type": "llama",
+        "num_hidden_layers": 2, "hidden_size": 128, "num_attention_heads": 8,
+        "num_key_value_heads": 8, "head_dim": 16, "intermediate_size": 512,
+        "vocab_size": 1000, "max_position_embeddings": 512,
+    }))
+    g = prof.graph
+    fl = compute_flops_graph(g, tokens=64)
+    s, h = 64, 128
+    qkv = 2 * s * h * ((8 + 2 * 8) * 16)
+    o = 2 * s * h * (8 * 16)
+    gu = 2 * s * h * (2 * 512)
+    dd = 2 * s * 512 * h
+    lm = 2 * s * h * 1000
+    attn = 2 * (4 * s * s * 8 * 16)
+    expect = 2 * (qkv + o + gu + dd) + lm + attn
+    assert fl == pytest.approx(expect, rel=0.02)
+
+
+def test_compute_decode_uses_graph_flops_avg_kv(monkeypatch):
+    import llmsim.sim.compute as cm
+    calls = []
+
+    def fake(graph, tokens, kv_len=None, tp=1, ep=1, calib=None):
+        calls.append((tokens, kv_len))
+        return 500.0
+
+    monkeypatch.setattr(cm, "_graph_flops", fake)
+    r = est(profile(), infer=InferConfig(8, 4))
+    assert r.decode_flops_per_token == pytest.approx(500.0)
+    assert (1, 8 + 4 // 2) in calls
