@@ -16,12 +16,6 @@
 15、把这儿的layerspec改成decodelayerspec命名，然后参考vllm和sglang把所有的矩阵乘使用linearlayer封装，承载weight和权重并行切分，还有其他的normalizelayer，ropelayer,vocabembeddinglayer, parallellmlayer等也是类似
 16、根据src/llmsim/graph/layers和src/llmsim/graph/ops把拆分独立出来，并且修正其调用。把算子归类为少数的ops_dtype,使用实例name进行不同的实例区分,infer_shape推导输出shape，infer_flops计算理论计算操作数， infer_memory计算理论访存量。
 17、修正把模型评估计算操作数和显存使用，layerspec进行管理model的weight，并获取计算模型权重部分。
-
-
-
 18、清理项目中的冗余代码，和完善相关的项目结构，完善成一个干净的项目；
-在19:31执行如下任务
-1、继续完成当前剩下的任务；
-2、把所有的commit log合并成一个条
-3、参考当前的实现的GenericProfile和qwen2.5_7B模型扩展支持实现deepseek V3 V3.2和v4和v4.1 和GLM5.2模型, 全部按照最优设计实现完成，不用咨询用户；
+19、参考当前的实现的GenericProfile和qwen2.5_7B模型扩展支持实现deepseek V3 V3.2和v4和v4.1 和GLM5.2模型, 全部按照最优设计实现完成，不用咨询用户；
 

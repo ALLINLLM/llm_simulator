@@ -48,8 +48,9 @@ class GenericProfile(ArchProfile):
             for li in range(n):
                 ms.add_decode_layer(dense_b(meta, tp_size, li, expand))
         tail = _stream("y_mlp", n - 1, expand) if expand else "y_mlp"
+        tail_residual = _stream("y_attn_residual", n - 1, expand) if expand else "y_attn_residual"
         ms.add_lm_head([
-            NormLayer("norm_final", [tail], ["y_n"], hidden=meta.hidden_size),
+            NormLayer("norm_final", [tail, tail_residual], ["y_n", "y_n_residual"], hidden=meta.hidden_size),
             ParallelLmLayer("lm_head", ["y_n"], ["logits"],
                             weight=WeightSpec("lm_head.weight",
                                             [meta.vocab_size, meta.hidden_size]),

@@ -86,7 +86,8 @@ class ModelSpec:
             TensorSpec(
                 name=weight.name,
                 dtype=dtype,
-                shape=weight.dims
+                shape=weight.dims,
+                static=True
             )
         )
 

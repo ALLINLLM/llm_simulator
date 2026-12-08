@@ -62,9 +62,8 @@ def dump_dot(graph: Graph, out_dir) -> Path:
             idx = graph.operators.index(exit_op)
             enter_op = graph.operators[idx + 1] if idx + 1 < len(graph.operators) else None
             if enter_op is not None:
-                stream = next((t for t in enter_op.inputs
-                               if t in set(exit_op.outputs) and t in graph.tensors),
-                              None)
+                stream = [t for t in enter_op.inputs
+                               if t in graph.tensors and not graph.tensors[t].static]
                 if stream is not None:
                     fold = {"n": n_layers, "exit": exit_op.name,
                             "enter": enter_op.name, "stream": stream}
@@ -75,16 +74,17 @@ def dump_dot(graph: Graph, out_dir) -> Path:
         lines.append(f'  "{tname}" [shape=box, label="{tname}\\n[{shape}] {t.dtype}"];')
     final_name = None
     if fold is not None:
-        t = graph.tensors[fold["stream"]]
-        final_name = f'{fold["stream"]}_final'
-        shape = "x".join(str(s) for s in t.shape) or "?"
-        lines.append(f'  "{final_name}" [shape=box, '
-                     f'label="{final_name}\\n[{shape}] {t.dtype}"];')
+        for stream_i in fold["stream"]:
+            t = graph.tensors[stream_i]
+            final_name = f'{stream_i}_final'
+            shape = "x".join(str(s) for s in t.shape) or "?"
+            lines.append(f'  "{final_name}" [shape=box, '
+                        f'label="{final_name}\\n[{shape}] {t.dtype}"];')
 
     for op in graph.operators:
         lines.append(f'  "{op.name}" [label="{op.name}\\n{op.op_type}"];')
         for t in op.inputs:
-            if fold is not None and op.name == fold["enter"] and t == fold["stream"]:
+            if fold is not None and op.name == fold["enter"] and t in fold["stream"]:
                 continue
             lines.append(f'  "{t}" -> "{op.name}";')
         for t in op.outputs:
@@ -94,9 +94,12 @@ def dump_dot(graph: Graph, out_dir) -> Path:
         collapsed = f'layer_more_{fold["n"]}'
         lines.append(f'  "{collapsed}" [shape=box, style="dashed", '
                      f'label="other layers folded\\nlayer 1..{fold["n"] - 1} (of {fold["n"]})"];')
-        lines.append(f'  "{fold["stream"]}" -> "{collapsed}";')
-        lines.append(f'  "{collapsed}" -> "{final_name}";')
-        lines.append(f'  "{final_name}" -> "{fold["enter"]}";')
+        for stream_i in fold["stream"]:
+            t = graph.tensors[stream_i]
+            final_name = f'{stream_i}_final'
+            lines.append(f'  "{stream_i}" -> "{collapsed}";')
+            lines.append(f'  "{collapsed}" -> "{final_name}";')
+            lines.append(f'  "{final_name}" -> "{fold["enter"]}";')
     lines.append("}")
     path.write_text("\n".join(lines))
     return path
