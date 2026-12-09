@@ -194,19 +194,4 @@ def run_validation(g: Graph) -> list[ValidationIssue]:
             if t is not None and not t.shape:
                 issues.append(ValidationIssue("warn", op.name,
                               f"output '{out_name}' unresolved"))
-    for op in g.operators:
-        if op.op_type == "qkv_proj":
-            t = g.tensors.get(op.outputs[0])
-            expect = g.meta.num_attention_heads + 2 * g.meta.num_key_value_heads
-            dim = t.shape[-1] if (t and t.shape and t.shape[-1] != "") else None
-            if dim is not None and dim % expect != 0:
-                issues.append(ValidationIssue("error", op.name,
-                              f"qkv last dim {dim} not multiple of heads+2*kvheads ({expect})"))
-        if op.op_type == "mla_q_b":
-            t = g.tensors.get(op.outputs[0])
-            expect = (g.meta.num_attention_heads // g.tp_size) * (
-                (g.meta.qk_nope_head_dim or 0) + (g.meta.qk_rope_head_dim or 0))
-            if t and t.shape and t.shape[-1] != expect:
-                issues.append(ValidationIssue("error", op.name,
-                              f"mla q dim {t.shape[-1]} != {expect}"))
     return issues

@@ -205,6 +205,7 @@ class AttentionLayer(LayerSpec):
     def op_specs(self) -> list[OperatorSpec]:
         (o,) = super().op_specs()
         o.attrs["num_heads"] = self.num_heads            # 模型级 head 数（FLOPs 口径）
+        o.attrs["num_kv_heads"] = self.num_kv_heads            # 模型级 head 数（FLOPs 口径）
         if o.attrs.get("num_heads_per_card") is None:
             o.attrs["num_heads_per_card"] = self.num_heads
         o.attrs["num_kv_heads_per_card"] = (self.parallel.num_kv_heads_per_card
@@ -223,30 +224,21 @@ class MixtureOfExpertsLayer(LayerSpec):
                          kernel="moe_experts", attrs_extra={
                              "num_experts": num_experts,
                              "num_experts_per_tok": num_experts_per_tok,
+                             "topk": num_experts_per_tok+shared_experts if fused else num_experts_per_tok,
                              "num_shared_experts": shared_experts,
                              "intermediate": intermediate,
                              "hidden_size": hidden_size,
                              "fused": fused})
         dtype = getattr(weight, "dtype", "bf16") if weight is not None else "bf16"
         w13 = WeightSpec(name=f"{name}.w13.weight",
-                         dims=[num_experts, hidden_size, 2 * intermediate],
+                         dims=[num_experts+shared_experts, hidden_size, 2 * intermediate],
                          dtype=dtype, kind=weight_kind)
-        w13.active_params = num_experts_per_tok * hidden_size * 2 * intermediate
+        w13.active_params = (num_experts_per_tok+shared_experts) * hidden_size * 2 * intermediate
         w2 = WeightSpec(name=f"{name}.w2.weight",
-                        dims=[num_experts, intermediate, hidden_size],
+                        dims=[num_experts+shared_experts, intermediate, hidden_size],
                         dtype=dtype, kind=weight_kind)
-        w2.active_params = num_experts_per_tok * intermediate * hidden_size
+        w2.active_params = (num_experts_per_tok+shared_experts) * intermediate * hidden_size
         weights = [w13, w2]
-        for si in range(shared_experts):
-            s13 = WeightSpec(name=f"{name}.shared{si}.w13.weight",
-                             dims=[1, hidden_size, 2 * intermediate],
-                             dtype=dtype, kind=weight_kind)
-            s13.active_params = s13.flat_params   # shared 恒激活
-            s2 = WeightSpec(name=f"{name}.shared{si}.w2.weight",
-                            dims=[1, intermediate, hidden_size],
-                            dtype=dtype, kind=weight_kind)
-            s2.active_params = s2.flat_params
-            weights += [s13, s2]
         self.weight = weights
         self.num_experts = num_experts
         self.num_experts_per_tok = num_experts_per_tok
@@ -262,28 +254,38 @@ class MixtureOfExpertsLayer(LayerSpec):
             attrs["num_heads_per_card"] = self.parallel.num_heads_per_card
         if self.parallel.num_kv_heads_per_card is not None:
             attrs["num_kv_heads_per_card"] = self.parallel.num_kv_heads_per_card
+        # topkop
+        topk_ids = f"{self.name}_moe_topk_ids"
+        topk_weights = f"{self.name}_moe_topk_weights"
+        topk = create_operator(f"{self.name}_moe_topk", "topk",
+                                         [self.inputs[1]], [topk_weights, topk_ids], attrs)
+        
         w13, w2 = self.weight[0], self.weight[1]
         gateup_out = f"{self.name}_moe_gateup_output"
-        gateup = create_operator(f"{self.name}_moe_gateup", "matmul",
-                                 list(self.inputs), [gateup_out], attrs)
+        gateup = create_operator(f"{self.name}_moe_gateup", "group_matmul",
+                                 [self.inputs[0], w13.name, topk_ids], [gateup_out], attrs)
         gateup.attrs["weight_dtype"] = w13.dtype
         gateup.attrs["weight_dims"] = list(w13.dims)
         gateup.attrs["hidden_out"] = 2 * self.intermediate
         gateup.attrs["num_experts_per_card"] = self.parallel.out_per_card or self.num_experts
         gateup.attrs["topk"] = self.num_experts_per_tok
         gateup.attrs["op_type"] = "moe_gateup"
-        act_out = f"{self.name}_moe_activation"
+        act_out = f"{self.name}_moe_activation_output"
         act = create_operator(f"{self.name}_moe_activation", "silu_mul",
                               [gateup_out], [act_out], {})
-        down = create_operator(f"{self.name}_moe_down", "matmul",
-                               [act_out], list(self.outputs), attrs)
+        down_out = f"{self.name}_moe_down_output"
+        down = create_operator(f"{self.name}_moe_down", "group_matmul",
+                               [act_out, w2.name, topk_ids], [down_out], attrs)
         down.attrs["weight_dtype"] = w2.dtype
         down.attrs["weight_dims"] = list(w2.dims)
         down.attrs["hidden_out"] = self.weight[1].dims[2]
         down.attrs["num_experts_per_card"] = self.parallel.out_per_card or self.num_experts
         down.attrs["topk"] = self.num_experts_per_tok
         down.attrs["op_type"] = "moe_down"
-        return [gateup, act, down]
+        
+        moe_reduce = create_operator(f"{self.name}_moe_reduce", "moe_reduce",
+                                [down_out, topk_weights], list(self.outputs), {"axis":[-2]})
+        return [topk, gateup, act, down, moe_reduce]
     
 
 def _qkv_layer(meta, tp_size, li, expand, p):

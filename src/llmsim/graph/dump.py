@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from .ir import Graph
 from llmsim.util.io import dataclass_dict, dump_json as _dump_json
@@ -56,9 +57,11 @@ def dump_dot(graph: Graph, out_dir) -> Path:
     n_layers = graph.num_layers
     fold = None
     if not graph.expanded and n_layers and n_layers > 1:
-        detail = [o for o in graph.operators if o.layer == "layer0"]
+        LAYER_RE = re.compile(r"^layer\d+$")
+        detail = [o for o in graph.operators if LAYER_RE.match(o.layer)]
         if detail:
             exit_op = detail[-1]
+            last_layerid = int(re.search(r"\d+", exit_op.layer).group(0))
             idx = graph.operators.index(exit_op)
             enter_op = graph.operators[idx + 1] if idx + 1 < len(graph.operators) else None
             if enter_op is not None:
@@ -93,7 +96,7 @@ def dump_dot(graph: Graph, out_dir) -> Path:
     if fold is not None:
         collapsed = f'layer_more_{fold["n"]}'
         lines.append(f'  "{collapsed}" [shape=box, style="dashed", '
-                     f'label="other layers folded\\nlayer 1..{fold["n"] - 1} (of {fold["n"]})"];')
+                     f'label="other layers folded\\nlayer {last_layerid+1}..{fold["n"] - 1} (of {fold["n"]})"];')
         for stream_i in fold["stream"]:
             t = graph.tensors[stream_i]
             final_name = f'{stream_i}_final'

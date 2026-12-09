@@ -20,7 +20,6 @@ from .matrix_operator import (
     BmmOperator,
     MatmulOperator,
     AttentionOp,
-    MoEOp,
 )
 
 
