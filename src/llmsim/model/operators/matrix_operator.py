@@ -39,16 +39,6 @@ class MatmulOperator(BmmOperator):
     def infer_flops(self, in_shapes, ctx=None):
         f = super().infer_flops(in_shapes, ctx)
         return f * int(self.attrs.get("topk") or 1)
-
-    def infer_memory(self, in_shapes, in_dtypes, out_shapes, out_dtypes) -> int:
-        total = super().infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)
-        wdims = self.attrs.get("weight_dims")
-        if wdims:
-            n = 1
-            for d in wdims:
-                n *= int(d)
-            total += int(n * DTYPE_BYTES.get(self.attrs.get("weight_dtype") or "bf16", 2.0))
-        return int(total)
     
     
 class GroupMatmulOperator(MatmulOperator):
@@ -80,17 +70,6 @@ class GroupMatmulOperator(MatmulOperator):
         else:
             # moe gateup
             return f
-            
-
-    def infer_memory(self, in_shapes, in_dtypes, out_shapes, out_dtypes) -> int:
-        total = super().infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)
-        wdims = self.attrs.get("weight_dims")
-        if wdims:
-            n = 1
-            for d in wdims:
-                n *= int(d)
-            total += int(n * DTYPE_BYTES.get(self.attrs.get("weight_dtype") or "bf16", 2.0))
-        return int(total)
 
 
 class AttentionOp(OperatorSpec):
@@ -119,17 +98,55 @@ class AttentionOp(OperatorSpec):
 
     def infer_flops(self, in_shapes, ctx=None):
         b, s = self._b_s(in_shapes)
-        d = int(self.attrs.get("head_dim") or 0)
+        hd = in_shapes[0][-1]
+        hd_v = in_shapes[2][-1]
+        n =  self.attrs.get("num_heads")
+        n_kv =  self.attrs.get("num_kv_heads")
+        d = hd//n
+        d_v = hd_v//n_kv
         # FLOPs 用模型级 head 数（未按 tp 切分），compute_flops_graph 内部 ÷tp；
         # 与 shape 的 num_heads_per_card 解耦，避免二次除 tp。
-        if self.attrs.get("num_heads"):
-            n_pc = int(self.attrs["num_heads"])
-        else:
-            n_pc = int(self.attrs.get("num_heads_per_card") or 0)
-        if ctx and ctx.get("kv_len"):
-            q, kv = 1, int(ctx["kv_len"])
-        else:
-            q, kv = s, s
+        
+        kv = in_shapes[1][1]
         kv = self._kv_eff(kv)
-        return 4.0 * b * q * kv * n_pc * d
+        return 2 * b * n * (s * kv * d + s * kv * d_v)
+    
+    def infer_memory(self, in_shapes: list[list[int]], in_dtypes: list[str],
+                         out_shapes: list[list[int]], out_dtypes: list[str]) -> int:
+        """访存量（R19）：读入+写出字节；带权重的子类并入 attrs weight_dims×weight_dtype。"""
+        self._add_shape_dtype_info(in_shapes, in_dtypes, out_shapes, out_dtypes)
+        total = 0.0
+        # dupate k，v的kv lens：slide， compress
+        in_shapes[1][1] = self._kv_eff(in_shapes[1][1])
+        in_shapes[2][1] = self._kv_eff(in_shapes[2][1])
+        for shp, dt in zip(in_shapes, in_dtypes):
+            if shp:
+                total += reduce(lambda x, y: x * y, shp) * DTYPE_BYTES.get(dt, 2.0)
+        for shp, dt in zip(out_shapes, out_dtypes):
+            if shp:
+                total += reduce(lambda x, y: x * y, shp) * DTYPE_BYTES.get(dt, 2.0)
+        return int(total)
+
+
+class MqaLogitsOperator(AttentionOp):
+    kernel: str = "mqa_logists"
+    
+    def infer_shapes(self, in_shapes):
+        A = in_shapes[0]
+        kv = in_shapes[1][1]
+        kv = self._kv_eff(kv)
+        assert len(A) == 3, f"A shape ndim is 3 : {A}"
+        return [[*A[:-1], kv]]
+
+    def infer_flops(self, in_shapes, ctx=None):
+        b, s = self._b_s(in_shapes)
+        hd = in_shapes[0][-1]
+        n =  self.attrs.get("num_heads")
+        d = hd//n
+        # FLOPs 用模型级 head 数（未按 tp 切分），compute_flops_graph 内部 ÷tp；
+        # 与 shape 的 num_heads_per_card 解耦，避免二次除 tp。
+        
+        kv = in_shapes[1][1]
+        kv = self._kv_eff(kv)
+        return 2 * b * n * (s * kv * d)
 

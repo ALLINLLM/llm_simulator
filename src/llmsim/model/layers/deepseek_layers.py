@@ -19,6 +19,7 @@ from .base_layer import (
     NormLayer, ParallelLmLayer, ParallelSpec, VocabEmbeddingLayer, WeightSpec,
     _KernelLayer, _WeightsOnlyLayer, _stream, RopeLayer
 )
+from .sparse_layer import sparse_layer
 
 
 def _wdt(meta, kind: str) -> str:
@@ -156,13 +157,15 @@ def _mla_attn_layers(meta, tp_size, suffix, t, inp_pre, li, expand) -> list:
         prenorm_layer = NormLayer(f"norm_pre{suffix}", [inp_pre[0], inp_pre[1]], [t("x_pre"), t("x_pre_residual")], hidden=h,
                                   wkind="mla")
     
-    return [
+    pre_attn_layers = [
         prenorm_layer,
         LinearLayer(f"mla_q_a{suffix}", [t("x_pre")], [t("q_latent")],
                     op_type="mla_q_a",
                     weight=_w(meta, f"w_q_a{suffix}", [ql, h], "mla"),
                     parallel=ParallelSpec(), attrs_extra={"dim": ql, "tp": None}),
-        LinearLayer(f"mla_q_b{suffix}", [t("q_latent")], [t("q")],
+        NormLayer(f"norm_q{suffix}", [t("q_latent")], [t("q_latent_norm")], hidden=ql,
+                          wkind="mla"),
+        LinearLayer(f"mla_q_b{suffix}", [t("q_latent_norm")], [t("q")],
                     op_type="mla_q_b",
                     weight=_w(meta, f"w_q_b{suffix}", [nh * (qn + qr), ql], "mla"),
                     parallel=ParallelSpec(),
@@ -184,7 +187,8 @@ def _mla_attn_layers(meta, tp_size, suffix, t, inp_pre, li, expand) -> list:
         _KernelLayer(f"mla_kv_a_split{suffix}", "split",
                         [t("kv_latent")], [t("kv_latent_nope"), t("kv_latent_rope")],
                         attrs={"axis":-1, "split_ratio":[kl/qr, 1]}),
-        
+        NormLayer(f"norm_kv_nope{suffix}", [t("kv_latent_nope")], [t("kv_latent_nope_norm")], hidden=kl,
+                                  wkind="mla"),
         # rope
         RopeLayer(f"rotary{suffix}" if expand else "layer0_rotary",
                 [inp_pre[-1], t("qr"), t("kv_latent_rope")], [t("qr_o"), t("kv_latent_rope_o")],
@@ -212,11 +216,17 @@ def _mla_attn_layers(meta, tp_size, suffix, t, inp_pre, li, expand) -> list:
                                                 [t("qn_3d"), t("qr_o")], [t("q_3d")],
                                                 attrs={"axis":[2]}),
         _KernelLayer(f"post_concat_k{suffix}", "concat",
-                                [t("kv_latent_nope"), t("kv_latent_rope_o")],[t("kv_latent_k")], 
+                                [t("kv_latent_nope_norm"), t("kv_latent_rope_o")],[t("kv_latent_k")], 
                                 attrs={"axis":[2]}),
+    ]
+    indexer_layers, out_post = [], []
+    if meta.arch_family == "deepseek_v32":
+        indexer_in_pre = [t("q_latent_norm"), t("x_pre"), inp_pre[-1]]
+        indexer_layers, out_post = _v32_indexer_layer(meta, suffix, t, indexer_in_pre)
 
-        AttentionLayer(f"attn_mla{suffix}", [t("q_3d"), t("kv_latent_k"), t("kv_latent_nope")], [t("ctx")],
-                       impl="mla", num_heads=nh,
+    post_attn_layers = [
+        AttentionLayer(f"attn_mla{suffix}", [t("q_3d"), t("kv_latent_k"), t("kv_latent_nope_norm")]+out_post, [t("ctx")],
+                       impl= "sparse_attn" if meta.arch_family == "deepseek_v32" else "mla", num_heads=nh,
                        num_kv_heads=1, head_dim=qn + qr,
                        parallel=ParallelSpec(
                            mode="kv_heads",
@@ -247,19 +257,52 @@ def _mla_attn_layers(meta, tp_size, suffix, t, inp_pre, li, expand) -> list:
         NormLayer(f"norm_post{suffix}", [t("attn_out"), t("x_pre") if li == 0 else t("x_pre_residual")], [t("x_post"), t("y_attn_residual")], hidden=h,
                                   wkind="mla")
     ]
+    return pre_attn_layers + indexer_layers + post_attn_layers
 
 
-def _v32_indexer_layer(meta, suffix) -> _WeightsOnlyLayer:
+def _v32_indexer_layer(meta, suffix, t, in_pre) -> _WeightsOnlyLayer:
     """V32 indexer：idx_q [ni*ci, ql] + idx_k [ni, h] + idx_s [2h*ci + 5ci]。"""
     ql = meta.q_lora_rank or 0
     h = meta.hidden_size
     ni = meta.index_n_heads or 0
     ci = meta.index_head_dim or 0
-    return _WeightsOnlyLayer(
-        f"indexer{suffix}",
-        weight=[_w(meta, f"idx_q{suffix}", [ni * ci, ql], "indexer"),
-                _w(meta, f"idx_k{suffix}", [ni, h], "indexer"),
-                _w(meta, f"idx_s{suffix}", [2 * h * ci + 5 * ci], "indexer")])
+    qr = meta.qk_rope_head_dim or 0
+    mpe = meta.max_position_embeddings
+    
+    indexer_layers = [
+            LinearLayer(f"indexer_qr_{suffix}", [in_pre[0]], [t("indexer_qr")],
+                        op_type="matmul",
+                        weight=_w(meta, f"indexer_qr.weight{suffix}", [ni*ci, ql], "indexer"),
+                        parallel=ParallelSpec(), attrs_extra={}),
+            LinearLayer(f"indexer_hidden_state{suffix}", [in_pre[1]], [t("indexer_hidden_state")],
+                                    op_type="matmul",
+                                    weight=_w(meta, f"indexer_hinden_state.weight{suffix}", [ni+ci, h], "indexer"),
+                                    parallel=ParallelSpec(), attrs_extra={}),
+            _KernelLayer(f"indexer_qr_split{suffix}", "split",
+                                    [t("indexer_qr")], [t("indexer_qr_nope"), t("indexer_qr_rope")],
+                                    attrs={"axis":-1, "split_ratio":[ci/qr - 1, 1]}),
+            _KernelLayer(f"indexer_hidden_state_split{suffix}", "split",
+                                                [t("indexer_hidden_state")], [t("indexer_hidden_state_weight"), t("indexer_hidden_state_nrope")],
+                                                attrs={"axis":-1, "split_ratio":[ni/ci, 1]}),
+            NormLayer(f"indexer_norm_pre{suffix}", [t("indexer_hidden_state_nrope")], [t("indexer_hidden_state_post_nrope")], hidden=ci,
+                          wkind="mla"),
+            _KernelLayer(f"indexer_hidden_state_nrope_split{suffix}", "split",
+                                                            [t("indexer_hidden_state_post_nrope")], [t("indexer_hidden_state_post_nope"), t("indexer_hidden_state_post_rope")],
+                                                            attrs={"axis":-1, "split_ratio":[ci/qr - 1, 1]}),
+            # rope
+            RopeLayer(f"indexer_rotary{suffix}",
+                    [in_pre[-1], t("indexer_qr_rope"), t("indexer_hidden_state_post_rope")], [t("indexer_qr_rope_o"), t("indexer_hidden_state_post_rope_o")],
+                    head_dim=ci, max_position_embeddings=mpe, rotary_dim=qr),
+            _KernelLayer(f"indexer_concat_qr{suffix}", "concat",
+                                                            [t("indexer_qr_nope"), t("indexer_qr_rope_o")], [t("indexer_qr_nope_merge")],
+                                                            attrs={"axis":[2]}),
+            _KernelLayer(f"indexer_concat_hidden_state{suffix}", "concat",
+                                    [t("indexer_hidden_state_post_nope"), t("indexer_hidden_state_post_rope_o")],[t("indexer_hidden_state_post_nope_merge")], 
+                                    attrs={"axis":[2]})
+    ]
+    sparse_attn_in_pre = [t("indexer_qr_nope_merge"), t("indexer_hidden_state_post_nope_merge"), t("indexer_hidden_state_weight")]
+    sparse_attn_layers, out_post = sparse_layer(meta, suffix, t, sparse_attn_in_pre)
+    return indexer_layers + sparse_attn_layers, out_post
 
 
 @register_layer("mla_moe")
@@ -275,8 +318,6 @@ def _mla_moe_decode_layer(meta, tp_size, li, expand, inp=None):
     if inp is None:
         inp = ["x_embed" if li == 0 else _stream("y_mlp", li - 1, expand), "x_pos"]
     layers = _mla_attn_layers(meta, tp_size, suffix, t, inp, li, expand)
-    if meta.arch_family == "deepseek_v32":
-        layers.append(_v32_indexer_layer(meta, suffix))
     layers += [
         LinearLayer(f"moe_router{suffix}", [t("x_post")], [t("routing")],
                     op_type="moe_router",
@@ -311,8 +352,6 @@ def _mla_dense_decode_layer(meta, tp_size, li, expand, inp=None):
     if inp is None:
         inp = ["x_embed" if li == 0 else _stream("y_mlp", li - 1, expand), "x_pos"]
     layers = _mla_attn_layers(meta, tp_size, suffix, t, inp, li, expand)
-    if meta.arch_family == "deepseek_v32":
-        layers.append(_v32_indexer_layer(meta, suffix))
     layers += [
         LinearLayer(f"gateup{suffix}", [t("x_post")], [t("gateup_out")],
                     op_type="gateup_proj",
