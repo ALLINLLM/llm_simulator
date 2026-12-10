@@ -18,6 +18,7 @@ class TensorSpec:
     shape: list = field(default_factory=list)
     producer: str | None = None
     consumers: list[str] = field(default_factory=list)
+    static: bool = False # False表示激活张量， True表示权重张量
 
     @property
     def elem_bytes(self) -> float:

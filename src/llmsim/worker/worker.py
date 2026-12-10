@@ -8,6 +8,16 @@ from llmsim.model.resolver import load_meta, resolve_model
 from llmsim.sim.compute import compute_estimate
 from llmsim.sim.memory import compute_memory, load_calibration
 from llmsim.util.io import load_yaml, AnalysisResult
+import logging, sys
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    h = logging.StreamHandler(sys.stdout)   # 输出到 stdout
+    h.setLevel(logging.INFO)
+    h.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logger.addHandler(h)
+    logger.propagate = False  # 可选：避免重复输出
 
 
 class SIMWorker:
@@ -40,6 +50,9 @@ class SIMWorker:
     def build_and_infer(self):
         archprofile_obj = create_archprofile_obj(self.meta, framework_config=self.sc.framework, expand=self.expand)
         issues = infer_shapes(archprofile_obj.graph, batch=2, seq=self.sc.infer.input_tokens)
+        logger.info(f"*"*60)
+        logger.info(f"issues:{issues}")
+        logger.info(f"*"*60)
         return archprofile_obj, issues
 
     def run_analysis(self) -> AnalysisResult:

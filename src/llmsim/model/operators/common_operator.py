@@ -1,5 +1,6 @@
 from __future__ import annotations
 from functools import reduce
+import copy
 
 from .base_operator import OperatorSpec
 from ...comm.quant import DTYPE_BYTES
@@ -21,16 +22,15 @@ class ActivationOp(OperatorSpec):
     def infer_shapes(self, in_shapes):
         if self.op_type == "silu_mul":
             a = in_shapes[0]
-            if len(a) >= 3:
-                return [[a[0], a[1], a[2] // 2]]
-            return [list(a)]
+            result = copy.deepcopy(a)
+            result[-1] = result[-1]//2
+            return [result]
         if self.op_type == "residual_add":
             return [list(in_shapes[1])]
         return [list(in_shapes[0])]
 
     def infer_flops(self, in_shapes, ctx=None):
-        b, s, h = in_shapes[0]
-        return 2.0 * b * (ctx.get("tokens", s) if ctx else s) * h
+        return 0
 
 
 class RotaryEmbeddingOp(OperatorSpec):
@@ -102,7 +102,47 @@ class IoOp(OperatorSpec):
             axis_sum = reduce(lambda x,y:x+y, split_ratio)
             results = [a[:axis] + [int((a[axis]*r)/axis_sum)] + a[axis+1:] for r in split_ratio]
             return results
-        
+        if op == "reshape":
+            axis = self.attrs.get("axis", [])
+            shapes = self.attrs.get("shapes", [])
+            results = copy.deepcopy(a)
+            dims = len(results)
+            for sub_axis, sub_shape in zip(axis, shapes):
+                assert dims > sub_axis[-1], f"axis set error, please set again!"
+                results[sub_axis[0]:sub_axis[-1]+1]=sub_shape
+            return [results]
+        if op == "transpose":
+            permute = self.attrs.get("permute", [])
+            results = []
+            for _, p in enumerate(permute):
+                results.append(a[p])
+            return [results]
+        if op == "concat":
+            axis = self.attrs.get("axis", [])
+            results = copy.deepcopy(a)
+            for idx in axis:
+                axis_nums = [in_shape[idx] for in_shape in in_shapes]
+                results[idx]=reduce(lambda x,y:x+y, axis_nums)
+            return [results]
+        if op == "topk":
+            topk = self.attrs.get("topk", -1)
+            assert len(in_shapes) == 1, f"topk ops only support in_shapes one tensor!"
+            results = copy.deepcopy(a)
+            results[-1] = results[-1] if topk==-1 else topk
+            return [results, results] # value, idx
+        if op in ["reduce","moe_reduce"]:
+            attr_axis = self.attrs.get("axis", [])
+            lens = len(a)
+            axis = [ax+lens if ax < 0 else ax for ax in attr_axis]
+            assert len(in_shapes) <= 2, f"{op} only support in_shapes less than two tensor!"
+            if op == "moe_reduce":
+                assert in_shapes[0][axis[0]] == in_shapes[1][-1], f"{op} only support in_shapes same topk!"
+            results = []
+            for idx, dim in enumerate(a):
+                if idx in axis:
+                    continue
+                results.append(dim)
+            return [results] # value, idx
         return [list(a)]
 
     def infer_flops(self, in_shapes, ctx=None):

@@ -19,6 +19,9 @@ def _cmd_analyze(args) -> int:
 def _cmd_list_backends(args) -> int:
     print("known GPU backends:")
     catalog = load_gpu_catalog(getattr(args, "gpu_yaml", None))
+    print(f"  {'name':<8} {'Product':<14} "
+        f"{'TFLOPS':>12}  {'BandWidth(GB/s)':>5} "
+        f"{'HBM(GB)':>5}")
     for name in sorted(catalog):
         spec = catalog[name]
         print(f"  {name:<8} {spec.name:<14} "

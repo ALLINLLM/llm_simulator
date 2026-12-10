@@ -1,6 +1,7 @@
 # src/llmsim/graph/operators/base_operator.py
 from __future__ import annotations
 
+import uuid
 from abc import ABC, abstractmethod
 from typing import Any
 from functools import reduce
@@ -19,7 +20,7 @@ class OperatorSpec(ABC):
     def __init__(self, name: str, ops_dtype: str, inputs: list[str] | None = None,
                  outputs: list[str] | None = None, attrs: dict[str, Any] | None = None,
                  layer: str | None = None, certainty: str = "template"):
-        self.name = name
+        self.name = f"{name}_{self.kernel}"
         self.ops_dtype = ops_dtype
         self.inputs = list(inputs or [])
         self.outputs = list(outputs or [])
@@ -119,7 +120,10 @@ _op_registry = OpRegistry()
 def create_operator(name: str, ops_dtype: str, inputs: list[str] | None = None,
                     outputs: list[str] | None = None, attrs: dict[str, Any] | None = None,
                     layer: str | None = None) -> OperatorSpec:
-    kernel_name = _ops_dtype_for(ops_dtype)
+    if ops_dtype in _op_registry.get_all_ops_dtype():
+        kernel_name = ops_dtype
+    else:
+        kernel_name = _ops_dtype_for(ops_dtype)
     cls = _op_registry.get(kernel_name)
     if cls is None:
         raise ValueError(f"unknown ops_dtype: {kernel_name!r} "
@@ -130,11 +134,11 @@ def _ops_dtype_for(op_type: str) -> str:
     """kernel 字符串 → ops_dtype 归类（38→7 的映射统一入口）。"""
     if op_type in ("matmul", "mla_q_a", "mla_q_b", "mla_kv_a", "mla_kv_b", "mla_o_proj",
                    "qkv_proj", "o_proj", "gateup_proj", "down_proj",
-                   "dense_ffn", "mtp_proj", "lm_head"):
+                   "dense_ffn", "mtp_proj", "lm_head", "moe_router"):
         return "matmul"
     if op_type in ("attention", "attn", "attn_mla", "sparse_attn"):
         return "attention"
-    if op_type in ("moe", "moe_router", "moe_experts", "hash_moe_router"):
+    if op_type in ("moe", "moe_experts", "hash_moe_router"):
         return "moe"
     if op_type in ("norm", "rmsnorm", "layernorm"):
         return "norm"
@@ -146,7 +150,8 @@ def _ops_dtype_for(op_type: str) -> str:
         return "rope"
     if op_type in ("io", "embedding", "softmax", "split", "indexer_q", "indexer_k",
                    "indexer_score", "indexer_topk", "compressor_csa", "compressor_hca",
-                   "hc_expand", "hc_collapse", "grouped_o_a", "o_b", "mtp_block"):
+                   "hc_expand", "hc_collapse", "grouped_o_a", "o_b", "mtp_block", "reshape", 
+                   "transpose", "concat"):
         return "io"
     if op_type == "bmm":
         return "bmm"
