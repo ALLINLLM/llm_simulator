@@ -107,9 +107,11 @@ class DecodeLayerSpec:
 class _KernelLayer(LayerSpec):
     """单个 kernel 的语义子层（1:1 映射旧 build_ops 扁平算子，保持 kernel/attrs 不变）。"""
 
-    def __init__(self, name, kernel, inputs, outputs, *, attrs=None):
+    def __init__(self, name, kernel, inputs, outputs, *, attrs=None, weight=None, parallel=None):
         super().__init__(name=name, inputs=list(inputs), outputs=list(outputs),
-                         kernel=kernel, attrs_extra=dict(attrs or {}))
+                         weight=weight,
+                         kernel=kernel, attrs_extra=dict(attrs or {}),
+                         parallel=parallel or ParallelSpec(),)
 
     
 class LinearLayer(LayerSpec):
@@ -145,9 +147,27 @@ class ParallelLmLayer(LinearLayer):
     def __init__(self, name, inputs, outputs, *, weight=None, parallel=None):
         super().__init__(name=name, inputs=inputs, outputs=outputs,
                          weight=weight,
-                         parallel=parallel or ParallelSpec(mode="column"), op_type="lm_head")
+                         parallel=parallel or ParallelSpec(mode="column", axis=0), op_type="lm_head")
         if weight is not None:
             weight.kind = "lm_head"
+            
+    def op_specs(self) -> list[OperatorSpec]:
+        index_array_op = create_operator(self.name+"_index_array", "index_array",
+                                [self.inputs[0]], [self.inputs[0]+"_index_array"], {"axis":[1], "shapes":[1]})
+        if not self.kernel:
+            raise NotImplementedError(f"op_specs() not implemented for {type(self).__name__}")
+        if not self.attrs_extra.get("op_type") and self.kernel:
+            self.attrs_extra["op_type"] = self.kernel
+        attrs = {"tp": self.parallel.mode, **self.attrs_extra}
+        if self.parallel.out_per_card is not None:
+            attrs["out_dim_per_card"] = self.parallel.out_per_card
+        if self.parallel.num_heads_per_card is not None:
+            attrs["num_heads_per_card"] = self.parallel.num_heads_per_card
+        if self.parallel.num_kv_heads_per_card is not None:
+            attrs["num_kv_heads_per_card"] = self.parallel.num_kv_heads_per_card
+        lm_head_op = create_operator(self.name, self.ops_dtype,
+                                [self.inputs[0]+"_index_array", *self.inputs[1:]], list(self.outputs), attrs)
+        return [index_array_op, lm_head_op]
 
 
 class NormLayer(LayerSpec):
@@ -355,7 +375,7 @@ def _dense_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) ->
         LinearLayer(f"layer{li}_down" if expand else "layer0_down",
                     [p("act")], [p("y_mlp")], op_type="down_proj",
                     weight=WeightSpec(f"layer{li}_down.weight", [h, ih], kind="layers"),
-                    parallel=ParallelSpec(mode="row", axis=0)),
+                    parallel=ParallelSpec(mode="row", axis=1)),
     ]
     dl = DecodeLayerSpec(name=f"layer{li}" if expand else "layer0", depth=li,
                          layer_type="dense", num_layers=1 if expand else meta.num_hidden_layers)
@@ -396,7 +416,7 @@ def _moe_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) -> D
         LinearLayer(f"layer{li}_o" if expand else "layer0_o_proj",
                     [p("ctx")], [p("attn_out")], op_type="o_proj",
                     weight=WeightSpec(f"layer{li}_o.weight", [h, meta.num_attention_heads * meta.head_dim], kind="layers"),
-                    parallel=ParallelSpec(mode="row")),
+                    parallel=ParallelSpec(mode="row", axis=1)),
         NormLayer(f"layer{li}_norm_post" if expand else "layer0_norm_post",
                     [p("attn_out"), p("x_pre") if li == 0 else p("x_pre_residual")], [p("x_post"), p("y_attn_residual")], hidden=h),
         LinearLayer(f"layer{li}_moe_router" if expand else "layer0_moe_router",

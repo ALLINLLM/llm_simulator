@@ -77,6 +77,23 @@ class AttentionOp(OperatorSpec):
     flops=4·n_pc·d_h·(q·kv_eff)。kv_eff 由 attrs 裁剪（infer-in-class）：
     window（V4 sliding）→ ratio（V4 压缩）→ index_topk（V32/V4 csa）。"""
     kernel: str = "attention"
+    def __init__(self, name: str, ops_dtype: str, inputs: list[str] | None = None,
+                     outputs: list[str] | None = None, attrs: dict[str, Any] | None = None,
+                     layer: str | None = None, certainty: str = "template"):
+        super().__init__(
+            name,
+            ops_dtype,
+            inputs,
+            outputs,
+            attrs,
+            layer,
+            certainty
+        )
+        self.window = self.attrs.get("window")
+        self.ratio = self.attrs.get("ratio")
+        self.topk = self.attrs.get("index_topk", 2**31-1)
+        self.kv_types = self.attrs.get("kv_types", {}) # "window", "ratio"
+    
     def infer_shapes(self, in_shapes):
         b, s = self._b_s(in_shapes)
         n =  self.attrs.get("num_heads")
@@ -84,16 +101,13 @@ class AttentionOp(OperatorSpec):
         hd_v = in_shapes[2][-1] // n_kv # last n_kv*v_dim // n_kv
         return [[b, s, n * hd_v]]
 
-    def _kv_eff(self, kv: int) -> int:
-        window = self.attrs.get("window")
-        if window:
-            kv = min(kv, int(window))
-        ratio = self.attrs.get("ratio")
-        if ratio:
-            kv = kv // int(ratio)
-        topk = self.attrs.get("index_topk")
-        if topk:
-            kv = min(kv, int(topk))
+    def _kv_eff(self, kv: int, kv_type:str) -> int:
+        if kv_type=="window":
+            kv = min(kv, int(self.window))
+        elif kv_type=="ratio":
+            kv = kv // int(self.ratio)
+        if self.topk:
+            kv = min(kv, int(self.topk))
         return kv
 
     def infer_flops(self, in_shapes, ctx=None):
@@ -107,8 +121,11 @@ class AttentionOp(OperatorSpec):
         # FLOPs 用模型级 head 数（未按 tp 切分），compute_flops_graph 内部 ÷tp；
         # 与 shape 的 num_heads_per_card 解耦，避免二次除 tp。
         
-        kv = in_shapes[1][1]
-        kv = self._kv_eff(kv)
+        kv_double = 0
+        for kv_idx, kv_type in self.kv_types.items():
+            kv_double += self._kv_eff(in_shapes[kv_idx][1], kv_type)
+        # single kv
+        kv = kv_double // 2
         return 2 * b * n * (s * kv * d + s * kv * d_v)
     
     def infer_memory(self, in_shapes: list[list[int]], in_dtypes: list[str],
@@ -117,8 +134,8 @@ class AttentionOp(OperatorSpec):
         self._add_shape_dtype_info(in_shapes, in_dtypes, out_shapes, out_dtypes)
         total = 0.0
         # dupate k，v的kv lens：slide， compress
-        in_shapes[1][1] = self._kv_eff(in_shapes[1][1])
-        in_shapes[2][1] = self._kv_eff(in_shapes[2][1])
+        for kv_idx, kv_type in self.kv_types.items():
+            in_shapes[kv_idx][1] = self._kv_eff(in_shapes[kv_idx][1], kv_type)
         for shp, dt in zip(in_shapes, in_dtypes):
             if shp:
                 total += reduce(lambda x, y: x * y, shp) * DTYPE_BYTES.get(dt, 2.0)
@@ -134,7 +151,8 @@ class MqaLogitsOperator(AttentionOp):
     def infer_shapes(self, in_shapes):
         A = in_shapes[0]
         kv = in_shapes[1][1]
-        kv = self._kv_eff(kv)
+        for kv_idx, kv_type in self.kv_types.items():
+            kv += self._kv_eff(in_shapes[kv_idx][1], kv_type)
         assert len(A) == 3, f"A shape ndim is 3 : {A}"
         return [[*A[:-1], kv]]
 
@@ -147,6 +165,93 @@ class MqaLogitsOperator(AttentionOp):
         # 与 shape 的 num_heads_per_card 解耦，避免二次除 tp。
         
         kv = in_shapes[1][1]
-        kv = self._kv_eff(kv)
+        kv = 0
+        for kv_idx, kv_type in self.kv_types.items():
+            kv += self._kv_eff(in_shapes[kv_idx][1], kv_type)
         return 2 * b * n * (s * kv * d)
+    
+class MHCPreOperator(BmmOperator):
+    kernel: str = "mhc_pre"
+    
+    def infer_shapes(self, in_shapes):
+        """
+        Forward pass for mHC pre block.
+
+        Args:
+            residual: shape (..., hc_mult, hidden_size), dtype torch.bfloat16
+            fn: shape (hc_mult3, hc_mult * hidden_size), dtype torch.float32
+            hc_scale: shape (3,), dtype torch.float32
+            hc_base: shape (hc_mult3,), dtype torch.float32
+            rms_eps: RMS normalization epsilon
+            hc_pre_eps: pre-mix epsilon
+            hc_sinkhorn_eps: sinkhorn epsilon
+            hc_post_mult_value: post-mix multiplier value
+            sinkhorn_repeat: number of sinkhorn iterations
+            n_splits: split-k factor;
+
+        Returns:
+            post_mix: shape (..., hc_mult, 1), dtype torch.float32
+            comb_mix: shape (..., hc_mult, hc_mult), dtype torch.float32
+            layer_input: shape (..., hidden_size), dtype torch.bfloat16
+        """
+        residual = in_shapes[0]
+        fn = in_shapes[1]
+        hc_mult = self.attrs.get("hc_mult", 1)
+        hidden_size = self.attrs.get("hidden_size", 1)
+        assert len(residual) == 4, f"MHCPreOperator residual shape only support ndim=4, actually residual:{residual} !"
+        assert fn[-1] == hc_mult*hidden_size, f"MHCPreOperator fn last dim must be hc_mult*hidden_size !"
+        post_mix = [*residual[:-2], hc_mult, 1]
+        comb_mix = [*residual[:-2], hc_mult, hc_mult]
+        layer_input = [*residual[:-2], hidden_size]
+        return [post_mix, comb_mix, layer_input]
+
+    def infer_flops(self, in_shapes, ctx=None):
+        residual = in_shapes[0]
+        fn = in_shapes[1]
+        return reduce(lambda x,y:x*y, residual[:-2]) * reduce(lambda x,y:x*y, fn) * 2
+    
+class HCHeadOperator(MHCPreOperator):
+    kernel: str = "hc_head"
+    def infer_shapes(self, in_shapes):
+            """
+            Forward pass for mHC pre block.
+    
+            Args:
+                residual: shape (..., hc_mult, hidden_size), dtype torch.bfloat16
+                fn: shape (hc_mult3, hc_mult * hidden_size), dtype torch.float32
+                hc_scale: shape (3,), dtype torch.float32
+                hc_base: shape (hc_mult3,), dtype torch.float32
+                rms_eps: RMS normalization epsilon
+                hc_pre_eps: pre-mix epsilon
+    
+            Returns:
+                layer_input: shape (..., hidden_size), dtype torch.bfloat16
+            """
+            residual = in_shapes[0]
+            hidden_size = self.attrs.get("hidden_size", 1)
+            layer_input = [*residual[:-2], hidden_size]
+            return [layer_input]
+    
+class MHCPostOperator(BmmOperator):
+    kernel: str = "mhc_post"
+    
+    def infer_shapes(self, in_shapes):
+        """
+        Forward pass for mHC pre block.
+
+        Args:
+            layer_input: shape (..., hidden_size), dtype torch.bfloat16
+            residual: shape (..., hc_mult, hidden_size), dtype torch.bfloat16
+            post_mix: shape (..., hc_mult, 1), dtype torch.float32
+            comb_mix: shape (..., hc_mult, hc_mult), dtype torch.float32
+        Returns:
+            mhc_x: shape (..., hc_mult, hidden_size), dtype torch.bfloat16
+        """
+        residual = in_shapes[1]
+        return [residual]
+
+    def infer_flops(self, in_shapes, ctx=None):
+        residual = in_shapes[1]
+        comb_mix = in_shapes[3]
+        return reduce(lambda x,y:x*y, residual) * comb_mix[-2] * 2
 

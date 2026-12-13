@@ -37,7 +37,7 @@ class RotaryEmbeddingOp(OperatorSpec):
     kernel: str = "rope"
     """rotary"""
     def infer_shapes(self, in_shapes):
-        return list(in_shapes[1:3])
+        return list(in_shapes[1:len(self.outputs)+1])
 
     def infer_flops(self, in_shapes, ctx=None):
         return 0
@@ -63,6 +63,9 @@ class RotaryEmbeddingOp(OperatorSpec):
 class IoOp(OperatorSpec):
     """embedding/compressor/indexer/hc 等：逐 op_type 固定形状，缺省原样。"""
     kernel: str = "io"
+    zero_memory_kernel = [
+        "split", "reshape", "transpose", "unsqueeze", "squeeze", "expand"
+    ]
     def infer_shapes(self, in_shapes):
         a = in_shapes[0]
         b, s = self._b_s(in_shapes)
@@ -70,29 +73,15 @@ class IoOp(OperatorSpec):
         if op == "embedding":
             hidden = in_shapes[1][-1]
             return [[b, s, hidden]]
-        if op == "indexer_q" or op == "indexer_k":
-            heads = int(self.attrs.get("heads") or 0)
-            hd = int(self.attrs.get("head_dim") or 0)
-            return [[b, s, heads * hd]]
-        if op == "indexer_score":
-            return [[b, s, s]]
-        if op == "indexer_topk":
-            return [[b, s, int(self.attrs.get("topk") or 0)]]
-        if op == "compressor_csa":
-            r = int(self.attrs.get("ratio") or 1)
-            return [[b, s // max(r, 1), 2 * int(self.attrs.get("head_dim") or 0)]]
-        if op == "compressor_hca":
-            r = int(self.attrs.get("ratio") or 1)
-            return [[b, s // max(r, 1), int(self.attrs.get("head_dim") or 0)]]
-        if op == "hc_expand":
-            mult = int(self.attrs.get("hc_mult") or 0)
-            hidden = int(self.attrs.get("hidden") or 0)
-            return [[b, s, mult, hidden]]
-        if op in ("hc_collapse", "o_b", "mtp_block", "hyper_head"):
-            hidden = int(self.attrs.get("hidden") or a[-1])
-            return [[b, s, hidden]]
-        if op == "grouped_o_a":
-            return [[b, s, int(self.attrs.get("out_dim") or 0)]]
+        if op == "index_array":
+            attr_axis = self.attrs.get("axis", [])
+            lens = len(a)
+            axis = [ax+lens if ax < 0 else ax for ax in attr_axis]
+            shapes = self.attrs.get("shapes", [])
+            results = copy.deepcopy(a)
+            for idx, value in enumerate(axis):
+                results[value] = shapes[idx]
+            return [results]
         if op == "split":
             assert len(in_shapes) == 1, "only support one input"
             axis = self.attrs.get("axis", -1)
@@ -108,6 +97,8 @@ class IoOp(OperatorSpec):
             results = copy.deepcopy(a)
             dims = len(results)
             for sub_axis, sub_shape in zip(axis, shapes):
+                if sub_axis[-1] < 0:
+                    sub_axis = [dim + v for v in sub_axis]
                 assert dims > sub_axis[-1], f"axis set error, please set again!"
                 results[sub_axis[0]:sub_axis[-1]+1]=sub_shape
             return [results]
@@ -143,7 +134,45 @@ class IoOp(OperatorSpec):
                     continue
                 results.append(dim)
             return [results] # value, idx
+        if op == "unsqueeze":
+            attr_axis = self.attrs.get("axis", [])
+            lens = len(a)
+            axis = [ax+lens if ax < 0 else ax for ax in attr_axis]
+            axis = sorted(axis,reverse=True)
+            results = copy.deepcopy(a)
+            for ax in axis:
+                results.insert(ax, 1)
+            return [results]
+        if op == "squeeze":
+            attr_axis = self.attrs.get("axis", [])
+            lens = len(a)
+            axis = [ax+lens if ax < 0 else ax for ax in attr_axis]
+            results = []
+            for idx, dim in enumerate(a):
+                if idx in attr_axis and dim==1:
+                    continue
+                results.append(dim)
+            return [results]
+        if op == "expand":
+            attr_axis = self.attrs.get("axis", [])
+            values = self.attrs.get("values", [])
+            assert len(attr_axis) == len(values), f"{op} only support the same length attr_axis: {attr_axis}, values: {values}!"
+            lens = len(a)
+            axis = [ax+lens if ax < 0 else ax for ax in attr_axis]
+            results = copy.deepcopy(a)
+            for idx, ax in enumerate(axis):
+                results[ax] = values[idx]
+            return [results]
+            
         return [list(a)]
-
+    
+    def infer_memory(self, in_shapes: list[list[int]], in_dtypes: list[str],
+                             out_shapes: list[list[int]], out_dtypes: list[str]) -> int:
+        op = self.op_type
+        if op in self.zero_memory_kernel:
+            return 0
+        else:
+            return super().infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)
+    
     def infer_flops(self, in_shapes, ctx=None):
-        return 0
+            return 0
