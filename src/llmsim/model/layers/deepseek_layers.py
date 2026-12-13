@@ -616,11 +616,11 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
             f"moe_router{suffix}", "hash_moe_router",
             ["input_ids"], [t("routing")], attrs={"num_experts": ex})
     else:
-        # V4 路由免权重（对齐旧 V4 count：无 router 组件）
-        moe_router = LinearLayer(f"moe_router{suffix}", [t("y_hc")], [t("routing")],
-                            op_type="moe_router",
-                            weight=_w(meta, f"moe_router{suffix}", [ex, h], "router"),
-                            attrs_extra={"num_experts": ex, "num_experts_per_tok": topk})
+        # V4 路由免权重（对齐旧 V4 count：无 router 组件；R21 不引入无算子权重）
+        moe_router = _KernelLayer(f"moe_router{suffix}", "hash_moe_router",
+                                  [t("y_hc")], [t("routing")],
+                                  attrs={"num_experts": ex,
+                                         "num_experts_per_tok": topk})
     moe_layer = [
         moe_router,
         MixtureOfExpertsLayer(f"moe_experts{suffix}", [t("y_hc"), t("routing")],

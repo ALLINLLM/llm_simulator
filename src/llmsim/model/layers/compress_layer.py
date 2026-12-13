@@ -18,12 +18,12 @@ def compress_layer(meta, suffix, t, in_pre, compressor_type="compressor_csa",
                                                         [t(f"{ns}kv"), t(f"{ns}score")],
                                                         [t(f"{ns}kv_o")],
                                                         attrs={}),
-        # _KernelLayer(f"{ns}compressor{suffix}", "compressor",
-        #                         [t(f"{ns}kv_o")], [t(f"{ns}compressed_kv")],
-        #                         attrs={"op_type": compressor_type}),
-        # _KernelLayer(f"{ns}csum{suffix}", "csum",
-        #                         [t(f"{ns}compressed_kv")], [t(f"{ns}csum")],
-        #                         attrs={"op_type": "csum", "ratio": ratio}),
+        _KernelLayer(f"{ns}compressor{suffix}", "compressor",
+                                [t(f"{ns}kv_o")], [t(f"{ns}compressed_kv")],
+                                attrs={"op_type": compressor_type}),
+        _KernelLayer(f"{ns}csum{suffix}", "csum",
+                                [t(f"{ns}compressed_kv")], [t(f"{ns}csum")],
+                                attrs={"op_type": "csum", "ratio": ratio}),
     ]
     out_post = [t(f"{ns}kv_o"), t(f"{ns}kv_o")]
     return layers, out_post

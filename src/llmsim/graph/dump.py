@@ -72,25 +72,41 @@ def dump_dot(graph: Graph, out_dir) -> Path:
                             "enter": enter_op.name, "stream": stream}
 
     lines = ["digraph llmsim {"]
+    # 折叠图（mla_dense/mla_moe 等 spec）同名算子会出现多份实例（num_layers
+    # 不同、FLOPs 依赖双份展开），dot 渲染按内容去重节点与连线，避免重复边
+    seen_nodes: set[str] = set()
+    seen_edges: set[tuple[str, str]] = set()
+
+    def node(name: str, label: str) -> None:
+        if name in seen_nodes:
+            return
+        seen_nodes.add(name)
+        lines.append(f'  "{name}" [{label}];')
+
     for tname, t in graph.tensors.items():
         shape = "x".join(str(s) for s in t.shape) or "?"
-        lines.append(f'  "{tname}" [shape=box, label="{tname}\\n[{shape}] {t.dtype}"];')
+        node(tname, f'shape=box, label="{tname}\\n[{shape}] {t.dtype}"')
     final_name = None
     if fold is not None:
         for stream_i in fold["stream"]:
             t = graph.tensors[stream_i]
             final_name = f'{stream_i}_final'
             shape = "x".join(str(s) for s in t.shape) or "?"
-            lines.append(f'  "{final_name}" [shape=box, '
-                        f'label="{final_name}\\n[{shape}] {t.dtype}"];')
+            node(final_name, f'shape=box, label="{final_name}\\n[{shape}] {t.dtype}"')
 
     for op in graph.operators:
-        lines.append(f'  "{op.name}" [label="{op.name}\\n{op.op_type}"];')
+        node(op.name, f'label="{op.name}\\n{op.op_type}"')
         for t in op.inputs:
             if fold is not None and op.name == fold["enter"] and t in fold["stream"]:
                 continue
+            if (t, op.name) in seen_edges:
+                continue
+            seen_edges.add((t, op.name))
             lines.append(f'  "{t}" -> "{op.name}";')
         for t in op.outputs:
+            if (op.name, t) in seen_edges:
+                continue
+            seen_edges.add((op.name, t))
             lines.append(f'  "{op.name}" -> "{t}";')
 
     if fold is not None:

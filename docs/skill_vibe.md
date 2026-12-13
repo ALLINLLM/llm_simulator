@@ -21,4 +21,6 @@
 
 20、修复fp8量化方式，如果带fp8量化的话，在linearlayer的op_spec方法中插入一个quantop（输入是x_input, 输出是x_quant）在quantmatmulop(输入是x_quant, x_scale, weight_quant, weight_scale)前面,同时MixtureOfExpertsLayer也进行相关修正支持fp8量化；
 21、增加一个强约束规则weight必须挂在在layerspec类下，并且必须带有计算算子operator操作，不能使用_WeightsOnlyLayer；
-20、按照当前的deepseek v4和v3.2的实现修正deepseek v4.1 和GLM5.2模型；
+22、deepseek v32中测试部分算子和tensor的连线是两根重复的修复；
+23、按照当前的deepseek v4和v3.2的实现修正deepseek v4.1 和GLM5.2模型；
+24、修复并行策略tp， pp, sp, cp(pcp,dcp), ep，dp并行方式，嵌入到layer中再到算子
