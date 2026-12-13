@@ -39,6 +39,27 @@ class MatmulOperator(BmmOperator):
     def infer_flops(self, in_shapes, ctx=None):
         f = super().infer_flops(in_shapes, ctx)
         return f * int(self.attrs.get("topk") or 1)
+
+    def infer_memory(self, in_shapes, in_dtypes, out_shapes, out_dtypes) -> int:
+        total = super().infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)
+        wdims = self.attrs.get("weight_dims")
+        if wdims:
+            n = 1
+            for d in wdims:
+                n *= int(d)
+            total += int(n * DTYPE_BYTES.get(self.attrs.get("weight_dtype") or "bf16", 2.0))
+        return int(total)
+
+
+class QuantMatmulOperator(MatmulOperator):
+    """量化 matmul：inputs = (x_quant, x_scale, weight_quant, weight_scale)。
+
+    形状/FLOPs 与 matmul 一致（B 取 inputs[2] 的量化权重）；访存按各输入
+    dtype（x_quant/weight 为 1B 的 fp8，scale 为 fp32）逐项读入。"""
+    kernel: str = "quant_matmul"
+
+    def _weight_shape(self, in_shapes):
+        return in_shapes[2] or self.attrs.get("weight_dims")
     
     
 class GroupMatmulOperator(MatmulOperator):
@@ -72,11 +93,24 @@ class GroupMatmulOperator(MatmulOperator):
             return f
 
 
+class QuantGroupMatmulOperator(GroupMatmulOperator):
+    """MoE 量化 group matmul：inputs = (x_quant, x_scale, weight_quant,
+    weight_scale, topk_ids)；weight 取 inputs[2]，topk_ids 恒为末位输入。"""
+    kernel: str = "quant_group_matmul"
+
+    def _weight_shape(self, in_shapes):
+        return in_shapes[2] or self.attrs.get("weight_dims")
+
+
 class AttentionOp(OperatorSpec):
-    """fused attention：in[0]=[b, s, ...]，out=[b, s, n_pc*hd]；
-    flops=4·n_pc·d_h·(q·kv_eff)。kv_eff 由 attrs 裁剪（infer-in-class）：
-    window（V4 sliding）→ ratio（V4 压缩）→ index_topk（V32/V4 csa）。"""
+    """fused attention：flops = 4·b·q·kv_eff·n·(d + d_v)。
+
+    d/d_v 优先取 attrs（head_dim / v_head_dim，infer-in-class），缺省回退
+    输入 shape；kv_eff 由 attrs 裁剪：window（V4 sliding）→ ratio（V4 压缩）
+    → index_topk（V32/V4 csa）。sdpa/sliding（独立 v）由 AttentionLayer 注入
+    v_head_dim；MLA/sparse（吸收态）无 v 项。"""
     kernel: str = "attention"
+
     def __init__(self, name: str, ops_dtype: str, inputs: list[str] | None = None,
                      outputs: list[str] | None = None, attrs: dict[str, Any] | None = None,
                      layer: str | None = None, certainty: str = "template"):
@@ -89,53 +123,68 @@ class AttentionOp(OperatorSpec):
             layer,
             certainty
         )
-        self.window = self.attrs.get("window")
-        self.ratio = self.attrs.get("ratio")
-        self.topk = self.attrs.get("index_topk", 2**31-1)
-        self.kv_types = self.attrs.get("kv_types", {}) # "window", "ratio"
-    
+        # window/ratio/topk 惰性读取（mla_attrs 在构造后才 update 进 attrs）
+        self.kv_types = self.attrs.get("kv_types", {}) or {}
+
     def infer_shapes(self, in_shapes):
         b, s = self._b_s(in_shapes)
-        n =  self.attrs.get("num_heads")
-        n_kv =  self.attrs.get("num_kv_heads")
-        hd_v = in_shapes[2][-1] // n_kv # last n_kv*v_dim // n_kv
+        n = self.attrs.get("num_heads") or 1
+        n_kv = self.attrs.get("num_kv_heads") or n
+        if len(in_shapes) >= 3 and in_shapes[2]:
+            hd_v = in_shapes[2][-1] // n_kv
+        else:
+            hd_v = (self.attrs.get("v_head_dim") or self.attrs.get("head_dim") or 0)
         return [[b, s, n * hd_v]]
 
-    def _kv_eff(self, kv: int, kv_type:str) -> int:
-        if kv_type=="window":
-            kv = min(kv, int(self.window))
-        elif kv_type=="ratio":
-            kv = kv // int(self.ratio)
-        if self.topk:
-            kv = min(kv, int(self.topk))
+    def _kv_eff(self, kv: int, kv_type: str) -> int:
+        window = self.attrs.get("window")
+        ratio = self.attrs.get("ratio")
+        topk = self.attrs.get("index_topk")
+        if kv_type == "window" and window:
+            kv = min(kv, int(window))
+        elif kv_type == "ratio" and ratio:
+            kv = kv // int(ratio)
+        if topk:
+            kv = min(kv, int(topk))
         return kv
+
+    def _heads(self) -> tuple[int, int]:
+        n = int(self.attrs.get("num_heads") or self.attrs.get("num_heads_per_card") or 0)
+        n_kv = int(self.attrs.get("num_kv_heads") or n or 1)
+        return n, n_kv
 
     def infer_flops(self, in_shapes, ctx=None):
         b, s = self._b_s(in_shapes)
-        hd = in_shapes[0][-1]
-        hd_v = in_shapes[2][-1]
-        n =  self.attrs.get("num_heads")
-        n_kv =  self.attrs.get("num_kv_heads")
-        d = hd//n
-        d_v = hd_v//n_kv
-        # FLOPs 用模型级 head 数（未按 tp 切分），compute_flops_graph 内部 ÷tp；
-        # 与 shape 的 num_heads_per_card 解耦，避免二次除 tp。
-        
-        kv_double = 0
-        for kv_idx, kv_type in self.kv_types.items():
-            kv_double += self._kv_eff(in_shapes[kv_idx][1], kv_type)
-        # single kv
-        kv = kv_double // 2
-        return 2 * b * n * (s * kv * d + s * kv * d_v)
-    
+        n, n_kv = self._heads()
+        d = int(self.attrs.get("head_dim") or 0)
+        if not d and in_shapes and in_shapes[0]:
+            d = int(in_shapes[0][-1]) // max(n, 1)
+        if ctx and ctx.get("kv_len"):
+            q, kv = 1, int(ctx["kv_len"])
+        else:
+            q = kv = s
+        # 有效上下文链（infer-in-class，对齐 V4 各 lt 语义）：
+        # 压缩层 ratio 先行 → index_topk 截断；sliding（ratio<=1）用 window
+        window = self.attrs.get("window")
+        ratio = self.attrs.get("ratio")
+        topk = self.attrs.get("index_topk")
+        if ratio:
+            kv = kv // int(ratio)
+        if topk:
+            kv = min(kv, int(topk))
+        if not ratio or int(ratio) <= 1:
+            if window:
+                kv = min(kv, int(window))
+        return 4.0 * b * q * kv * n * d
+
     def infer_memory(self, in_shapes: list[list[int]], in_dtypes: list[str],
                          out_shapes: list[list[int]], out_dtypes: list[str]) -> int:
-        """访存量（R19）：读入+写出字节；带权重的子类并入 attrs weight_dims×weight_dtype。"""
+        """访存量（R19）：读入+写出字节；kv_types 命中的输入按 kv_eff 裁剪。"""
         self._add_shape_dtype_info(in_shapes, in_dtypes, out_shapes, out_dtypes)
         total = 0.0
-        # dupate k，v的kv lens：slide， compress
-        for kv_idx, kv_type in self.kv_types.items():
-            in_shapes[kv_idx][1] = self._kv_eff(in_shapes[kv_idx][1], kv_type)
+        for kv_idx, kv_type in (self.attrs.get("kv_types") or {}).items():
+            if kv_idx < len(in_shapes) and in_shapes[kv_idx]:
+                in_shapes[kv_idx][1] = self._kv_eff(in_shapes[kv_idx][1], kv_type)
         for shp, dt in zip(in_shapes, in_dtypes):
             if shp:
                 total += reduce(lambda x, y: x * y, shp) * DTYPE_BYTES.get(dt, 2.0)

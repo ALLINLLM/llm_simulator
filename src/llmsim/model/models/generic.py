@@ -3,7 +3,7 @@ from __future__ import annotations
 from ...comm.quant import DTYPE_BYTES
 from ..layers import (
     DecodeLayerSpec, LayerSpec, NormLayer, ParallelLmLayer, ParallelSpec,
-    VocabEmbeddingLayer, WeightSpec, _WeightsOnlyLayer, _stream,
+    VocabEmbeddingLayer, WeightSpec, _KernelLayer, _stream,
 )
 from ..layers.base_layer import _layer_registry
 from ..metadata import ModelMeta
@@ -82,6 +82,10 @@ class GLMProfile(GenericProfile):
             w = WeightSpec("mtp.weight", [each], dtype="bf16", kind="mtp")
             w.active_params = 0
             dl = DecodeLayerSpec(name="mtp", layer_type="mtp", num_layers=n_mtp)
-            dl.add(_WeightsOnlyLayer("mtp_params", weight=[w]))
+            # R21：权重必须挂计算层 —— mtp_block 算子消费尾流并承载公式权重
+            mtp_in = (_stream("y_mlp", meta.num_hidden_layers - 1, expand)
+                      if expand else "y_mlp")
+            dl.add(_KernelLayer("mtp_block", "mtp_block", [mtp_in], ["mtp_out"],
+                                weight=[w], attrs={"op_type": "mtp_block"}))
             ms.add_decode_layer(dl)
         return ms

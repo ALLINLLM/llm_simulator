@@ -12,8 +12,44 @@ class NormOp(OperatorSpec):
         return list(in_shapes[:len(self.outputs)])
 
     def infer_flops(self, in_shapes, ctx=None):
-        b, s, h = in_shapes[0]
-        return 2.0 * b * (ctx.get("tokens", s) if ctx else s) * h
+        a = in_shapes[0]
+        if not a:
+            return 0
+        # 每 token 元数：prod(a[:-1]) / s（兼容 4-D mhc multiset 输入）
+        per = reduce(lambda x, y: x * y, a[:-1], 1)
+        if len(a) > 1 and a[1]:
+            per = per // a[1]
+        tokens = ctx.get("tokens", a[1] if len(a) > 1 else 1) if ctx else (a[1] if len(a) > 1 else 1)
+        return 2.0 * per * tokens
+
+
+class MoEOp(OperatorSpec):
+    """ops_dtype="moe" 归类类（hash_moe_router 等稀疏路由算子）。
+
+    实际专家计算由 group_matmul/quant_group_matmul 承载；本类保持注册表
+    "moe" 键与逐 op passthrough 语义。"""
+    kernel: str = "moe"
+
+    def infer_shapes(self, in_shapes):
+        return [list(in_shapes[0])]
+
+    def infer_flops(self, in_shapes, ctx=None):
+        return 0
+
+
+class QuantOp(OperatorSpec):
+    """在线激活量化：x → (x_quant, x_scale)。
+
+    fp8 权重层的 LinearLayer/MixtureOfExpertsLayer 在 quant matmul 前插入；
+    scale 为 per-token 标量（[*x[:-1], 1]），量化本身访存型、FLOPs 计 0。"""
+    kernel: str = "quant"
+
+    def infer_shapes(self, in_shapes):
+        a = list(in_shapes[0])
+        return [list(a), [*a[:-1], 1]]
+
+    def infer_flops(self, in_shapes, ctx=None):
+        return 0
 
 
 class ActivationOp(OperatorSpec):
@@ -115,12 +151,19 @@ class IoOp(OperatorSpec):
                 axis_nums = [in_shape[idx] for in_shape in in_shapes]
                 results[idx]=reduce(lambda x,y:x+y, axis_nums)
             return [results]
-        if op == "topk":
+        if op in ("topk", "indexer_topk"):
             topk = self.attrs.get("topk", -1)
             assert len(in_shapes) == 1, f"topk ops only support in_shapes one tensor!"
             results = copy.deepcopy(a)
             results[-1] = results[-1] if topk==-1 else topk
             return [results, results] # value, idx
+        if op == "csum":
+            # 压缩 token 的累积位置索引：seq 维按压缩率收缩
+            ratio = int(self.attrs.get("ratio") or 1)
+            results = copy.deepcopy(a)
+            if len(results) > 1 and results[1]:
+                results[1] = max(1, int(results[1]) // ratio)
+            return [results]
         if op in ["reduce","moe_reduce"]:
             attr_axis = self.attrs.get("axis", [])
             lens = len(a)
@@ -137,7 +180,8 @@ class IoOp(OperatorSpec):
         if op == "unsqueeze":
             attr_axis = self.attrs.get("axis", [])
             lens = len(a)
-            axis = [ax+lens if ax < 0 else ax for ax in attr_axis]
+            # 插入位置语义：-1 → 末尾（len），-2 → len-1 …（比 reshape/expand 多 +1）
+            axis = [ax+lens+1 if ax < 0 else ax for ax in attr_axis]
             axis = sorted(axis,reverse=True)
             results = copy.deepcopy(a)
             for ax in axis:

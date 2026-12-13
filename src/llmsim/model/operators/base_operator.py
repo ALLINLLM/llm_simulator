@@ -20,7 +20,8 @@ class OperatorSpec(ABC):
     def __init__(self, name: str, ops_dtype: str, inputs: list[str] | None = None,
                  outputs: list[str] | None = None, attrs: dict[str, Any] | None = None,
                  layer: str | None = None, certainty: str = "template"):
-        self.name = f"{name}_{self.kernel}"
+        # 算子名 = 传入名（不再拼 kernel 后缀）；细粒度布局经 attrs["op_type"]。
+        self.name = name
         self.ops_dtype = ops_dtype
         self.inputs = list(inputs or [])
         self.outputs = list(outputs or [])
@@ -134,8 +135,11 @@ def _ops_dtype_for(op_type: str) -> str:
     """kernel 字符串 → ops_dtype 归类（38→7 的映射统一入口）。"""
     if op_type in ("matmul", "mla_q_a", "mla_q_b", "mla_kv_a", "mla_kv_b", "mla_o_proj",
                    "qkv_proj", "o_proj", "gateup_proj", "down_proj",
-                   "dense_ffn", "mtp_proj", "lm_head", "moe_router"):
+                   "dense_ffn", "mtp_proj", "lm_head", "moe_router",
+                   "quant_matmul", "quant_group_matmul"):
         return "matmul"
+    if op_type == "quant":
+        return "quant"
     if op_type in ("attention", "attn", "attn_mla", "sparse_attn"):
         return "attention"
     if op_type in ("moe", "moe_experts", "hash_moe_router"):

@@ -6,8 +6,8 @@
 - router: LinearLayer [ex, h]（仅 V3/V32；V4 router 均为 _KernelLayer 无权重，
   与旧 V4 count 无 router 项逐项一致）
 - dense_ffn: 前缀 dense 层 gateup/down
-- mtp: _WeightsOnlyLayer 单 WeightSpec(params=mtp_each, active=0)
-- v32 indexer / v4 attention/mhc/compressor: _WeightsOnlyLayer 公式 WeightSpec
+- mtp: mtp_block 计算层承载公式 WeightSpec(params=mtp_each, active=0)
+- v32 indexer / v4 attention/mhc/compressor: 计算层（LinearLayer/_KernelLayer）承载权重
 """
 from collections import Counter
 
@@ -17,7 +17,7 @@ from ..registry import _layer_registry, register_layer
 from .base_layer import (
     AttentionLayer, DecodeLayerSpec, LayerSpec, LinearLayer, MixtureOfExpertsLayer,
     NormLayer, ParallelLmLayer, ParallelSpec, VocabEmbeddingLayer, WeightSpec,
-    _KernelLayer, _WeightsOnlyLayer, _stream, RopeLayer
+    _KernelLayer, _stream, RopeLayer
 )
 from .sparse_layer import sparse_layer
 from .compress_layer import compress_layer
@@ -261,7 +261,7 @@ def _mla_attn_layers(meta, tp_size, suffix, t, inp_pre, li, expand) -> list:
     return pre_attn_layers + indexer_layers + post_attn_layers
 
 
-def _v32_indexer_layer(meta, suffix, t, in_pre) -> _WeightsOnlyLayer:
+def _v32_indexer_layer(meta, suffix, t, in_pre):
     """V32 indexer：idx_q [ni*ci, ql] + idx_k [ni, h] + idx_s [2h*ci + 5ci]。"""
     ql = meta.q_lora_rank or 0
     h = meta.hidden_size
@@ -306,7 +306,7 @@ def _v32_indexer_layer(meta, suffix, t, in_pre) -> _WeightsOnlyLayer:
     return indexer_layers + sparse_attn_layers, out_post
 
 
-def _v4_indexer_layer(meta, suffix, t, in_pre, indexer_attrs) -> _WeightsOnlyLayer:
+def _v4_indexer_layer(meta, suffix, t, in_pre, indexer_attrs):
     """V4 indexer：idx_q [ni*ci, ql] + idx_k [ni, h] + idx_s [2h*ci + 5ci]。"""
     ql = meta.q_lora_rank or 0
     h = meta.hidden_size
@@ -314,6 +314,7 @@ def _v4_indexer_layer(meta, suffix, t, in_pre, indexer_attrs) -> _WeightsOnlyLay
     ci = meta.index_head_dim or 0
     qr = meta.qk_rope_head_dim or 0
     mpe = meta.max_position_embeddings
+    r = int((indexer_attrs or {}).get("ratio") or 4)
     
     indexer_layers = [
             LinearLayer(f"indexer_qr_{suffix}", [in_pre[0]], [t("indexer_qr")],
@@ -333,7 +334,9 @@ def _v4_indexer_layer(meta, suffix, t, in_pre, indexer_attrs) -> _WeightsOnlyLay
                                                             attrs={"axis":[2]}),
     ]
     compress_layers_in_pre = [in_pre[1]]
-    compress_layers, compress_layers_outputs = compress_layer(meta, suffix, t, compress_layers_in_pre)
+    compress_layers, compress_layers_outputs = compress_layer(
+            meta, suffix, t, compress_layers_in_pre, compressor_type="compressor_csa",
+            ratio=r, ns="idx_")
     sparse_attn_in_pre = [t("indexer_qr_nope_merge"), compress_layers_outputs[0], in_pre[-2]]
     sparse_attn_layers, out_post = sparse_layer(meta, suffix, t, sparse_attn_in_pre, indexer_attrs)
     return indexer_layers + compress_layers + sparse_attn_layers, out_post
@@ -457,28 +460,28 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
     pre_layers = [
         _KernelLayer(f"mhc_pre{suffix}", "mhc_pre", [inp_stream[0]], [t("x_mhc_post_min"), t("x_mhc_comb_min"), t("x_mhc_input")],
                                 weight=[
-                                    WeightSpec(f"mhc_pre{suffix}.fn", [mix_hc, hc_dim], kind="mla", dtype="float32"),
-                                    WeightSpec(f"mhc_pre{suffix}.scale", [mix_hc,], kind="mla", dtype="float32"),
-                                    WeightSpec(f"mhc_pre{suffix}.base", [mix_hc,], kind="mla", dtype="float32"),
+                                    WeightSpec(f"pre_mhc_pre{suffix}.fn", [mix_hc, hc_dim], kind="mhc", dtype="float32"),
+                                    WeightSpec(f"pre_mhc_pre{suffix}.scale", [mix_hc,], kind="mhc", dtype="float32"),
+                                    WeightSpec(f"pre_mhc_pre{suffix}.base", [mix_hc,], kind="mhc", dtype="float32"),
                                 ],
                                 parallel=ParallelSpec(),
                                 attrs={"hc_mult": meta.hc_mult, "hidden_size": h}),
         NormLayer(f"mhc_norm_pre{suffix}", [t("x_mhc_input")], [t("x_mhc_input_norm")], hidden=h,
                                   wkind="mla"),
-        LinearLayer(f"mla_qkv{suffix}", [t("x_mhc_input_norm")], [t("mla_qkv")],
+        LinearLayer(f"mla_qkv_{suffix}", [t("x_mhc_input_norm")], [t("mla_qkv")],
                             op_type="matmul",
-                            weight=_w(meta, f"mla_qkv{suffix}.weight", [ql+hd, h], "mla"),
+                            weight=_w(meta, f"mla_qkv_{suffix}.weight", [ql+hd, h], "mla"),
                             parallel=ParallelSpec(), attrs_extra={}),
-        NormLayer(f"mla_qkv_norm{suffix}", [t("mla_qkv")], [t("mla_qkv_norm")], hidden=ql+hd,
+        NormLayer(f"mla_qkv_norm_{suffix}", [t("mla_qkv")], [t("mla_qkv_norm")], hidden=ql+hd,
                                           wkind="mla"),
         
         # split int q, kvn, kvr
         _KernelLayer(f"q_split{suffix}", "split",
-                        [t("mla_qkv")], [t("mla_q"), t("mla_kvn"), t("mla_kvr")],
+                        [t("mla_qkv_norm")], [t("mla_q"), t("mla_kvn"), t("mla_kvr")],
                         attrs={"axis":-1, "split_ratio":[ql/qr, hd/qr-1, 1]}),
-        LinearLayer(f"mla_q{suffix}", [t("mla_q")], [t("mla_q_mh")],
+        LinearLayer(f"mla_q_{suffix}", [t("mla_q")], [t("mla_q_mh")],
                         op_type="matmul",
-                        weight=_w(meta, f"mla_q{suffix}.weight", [nh*hd, ql], "mla"),
+                        weight=_w(meta, f"mla_q_{suffix}.weight", [nh*hd, ql], "mla"),
                         parallel=ParallelSpec(mode="column", axis=0), attrs_extra={}),
     ]
     
@@ -522,13 +525,13 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
         if attn_op_type == "compressor_csa":
             ni = meta.index_n_heads or 0
             pre_indexer_layers = [
-                LinearLayer(f"indexer_score{suffix}", [t("x_mhc_input_norm")], [t("indexer_score")],
+                LinearLayer(f"indexer_score_{suffix}", [t("x_mhc_input_norm")], [t("indexer_score")],
                             op_type="matmul",
-                            weight=_w(meta, f"indexer_score{suffix}", [ni*2*coff, h], "indexer"),
+                            weight=_w(meta, f"indexer_score_{suffix}.weight", [ni*2*coff, h], "indexer"),
                             parallel=ParallelSpec(), attrs_extra={}),
-                LinearLayer(f"indexer_weight{suffix}", [t("x_mhc_input_norm")], [t("indexer_weight")],
+                LinearLayer(f"indexer_weight_{suffix}", [t("x_mhc_input_norm")], [t("indexer_weight")],
                             op_type="matmul",
-                            weight=_w(meta, f"indexer_weight{suffix}", [ni, h], "indexer"),
+                            weight=_w(meta, f"indexer_weight_{suffix}.weight", [ni, h], "indexer"),
                             parallel=ParallelSpec(), attrs_extra={}),
                         
             ]
@@ -536,17 +539,19 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
             kv_types = {1:"ratio"}
             indexer_attrs={'ratio':r, "kv_types":kv_types}
             indexer_layers, indexer_out_post = _v4_indexer_layer(meta, suffix, t, indexer_in_pre, indexer_attrs)
-            indexer_layers = indexer_layers+pre_indexer_layers
+            indexer_layers = pre_indexer_layers+indexer_layers
 
         pre_compress_layers = [
-            LinearLayer(f"compress_score{suffix}", [t("x_mhc_input_norm")], [t("compress_score")],
+            LinearLayer(f"compress_score_{suffix}", [t("x_mhc_input_norm")], [t("compress_score")],
                         op_type="matmul",
-                        weight=_w(meta, f"compress_score{suffix}", [2*coff*hd, h], "compressor"),
+                        weight=_w(meta, f"compress_score_{suffix}.weight", [2*coff*hd, h], attn_op_type),
                         parallel=ParallelSpec(), attrs_extra={})
         ]
         compress_layers_in_pre = [t("compress_score")]
-        compress_layers, compress_layers_outputs = compress_layer(meta, suffix, t, compress_layers_in_pre)
-        compress_layers = compress_layers+pre_compress_layers
+        compress_layers, compress_layers_outputs = compress_layer(
+            meta, suffix, t, compress_layers_in_pre, compressor_type=attn_op_type,
+            ratio=r)
+        compress_layers = pre_compress_layers+compress_layers
         
     attn_layers = []
     group = meta.o_groups or 1
@@ -572,7 +577,7 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
                                                 attrs={"permute":[2,0,1,3]}),
         LinearLayer(f"grouped_o_a{suffix}", [t("ctx_reshapet")], [t("o_latent")],
                             op_type="bmm", 
-                            weight=_w(meta, f"grouped_o_a{suffix}", [group, ol, nh*hd//group], "attention"),
+                            weight=_w(meta, f"grouped_o_a{suffix}.weight", [group, ol, nh*hd//group], "attention"),
                             parallel=ParallelSpec(mode="column", axis=0, reduce=None),
                             attrs_extra={}),
         _KernelLayer(f"transpose_grouped_o_a{suffix}", "transpose",
@@ -583,7 +588,7 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
                                                 attrs={"axis":[[2,3]], "shapes":[[group*ol]]}),
         LinearLayer(f"o_proj{suffix}", [t("o_latentt_reshape")], [t("attn_out")],
                     op_type="matmul", 
-                    weight=_w(meta, f"o_proj{suffix}", [h, group*ol], "attention"),
+                    weight=_w(meta, f"o_proj{suffix}.weight", [h, group*ol], "attention"),
                     parallel=ParallelSpec(mode="row", axis=1),
                     attrs_extra={"hidden": h}), 
     ]
@@ -594,9 +599,9 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
                                         attrs={"hc_mult": meta.hc_mult, "hidden_size": h}),
         _KernelLayer(f"post_mhc_pre{suffix}", "mhc_pre", [t("post_residual_mhc")], [t("post_x_mhc_post_min"), t("post_x_mhc_comb_min"), t("post_x_mhc_input")],
                                 weight=[
-                                    WeightSpec(f"mhc_pre{suffix}.fn", [mix_hc, hc_dim], kind="mla", dtype="float32"),
-                                    WeightSpec(f"mhc_pre{suffix}.scale", [mix_hc,], kind="mla", dtype="float32"),
-                                    WeightSpec(f"mhc_pre{suffix}.base", [mix_hc,], kind="mla", dtype="float32"),
+                                    WeightSpec(f"post_mhc_pre{suffix}.fn", [mix_hc, hc_dim], kind="mhc", dtype="float32"),
+                                    WeightSpec(f"post_mhc_pre{suffix}.scale", [mix_hc,], kind="mhc", dtype="float32"),
+                                    WeightSpec(f"post_mhc_pre{suffix}.base", [mix_hc,], kind="mhc", dtype="float32"),
                                 ],
                                 parallel=ParallelSpec(),
                                 attrs={"hc_mult": meta.hc_mult, "hidden_size": h}),
@@ -606,15 +611,16 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
     
     
     if mlp_type == "hash_moe":
-        moe_router = VocabEmbeddingLayer(
-            f"moe_router{suffix}", [inp_stream[-2]], [t("routing")],
-            weight=_w(meta, f"router{suffix}", [meta.vocab_size, topk], "router"))
+        # V4 hash_moe 路由由 token id 直接散列：无权重（对齐旧 V4 count 无 router 项）
+        moe_router = _KernelLayer(
+            f"moe_router{suffix}", "hash_moe_router",
+            ["input_ids"], [t("routing")], attrs={"num_experts": ex})
     else:
-        
+        # V4 路由免权重（对齐旧 V4 count：无 router 组件）
         moe_router = LinearLayer(f"moe_router{suffix}", [t("y_hc")], [t("routing")],
-                        op_type="moe_router",
-                        weight=_w(meta, f"router{suffix}", [ex, h], "router"),
-                        attrs_extra={"num_experts": ex, "num_experts_per_tok": topk})
+                            op_type="moe_router",
+                            weight=_w(meta, f"moe_router{suffix}", [ex, h], "router"),
+                            attrs_extra={"num_experts": ex, "num_experts_per_tok": topk})
     moe_layer = [
         moe_router,
         MixtureOfExpertsLayer(f"moe_experts{suffix}", [t("y_hc"), t("routing")],
@@ -645,12 +651,16 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
 # ---------------------------------------------------------------------------
 # ModelSpec 组装
 # ---------------------------------------------------------------------------
-def _mtp_spec(meta) -> DecodeLayerSpec:
+def _mtp_spec(meta, tail) -> DecodeLayerSpec:
+    """MTP 预测块（R21：权重挂计算层）——mtp_block 算子消费尾流、承载
+    公式 WeightSpec（active=0，不参与单 token 激活路径）。"""
     w = _wformula(meta, "mtp", _mtp_each(meta), "mtp")
-    w.active_params = 0          # 预测层不参与单 token 激活路径
+    w.active_params = 0
     dl = DecodeLayerSpec(name="mtp", depth=meta.num_hidden_layers,
                          layer_type="mtp", num_layers=meta.num_nextn_predict_layers)
-    dl.add(_WeightsOnlyLayer("mtp_params", weight=[w]))
+    mtp_in = tail[0] if isinstance(tail, (list, tuple)) else tail
+    dl.add(_KernelLayer("mtp_block", "mtp_block", [mtp_in], ["mtp_out"],
+                        weight=[w], attrs={"op_type": "mtp_block"}))
     return dl
 
 
@@ -671,12 +681,12 @@ def _add_v3_layers(ms, meta, tp_size, expand, inp_pre=["x_embed", "x_pos"]) -> s
         return tail[:-1]
     
     if n_dense:
-        dl, layer_outputs = build_dense(meta, tp_size, 0, True, inp=tail)
+        dl, layer_outputs = build_dense(meta, tp_size, 0, False, inp=tail)
         dl.num_layers = n_dense
         ms.add_decode_layer(dl)
         tail = layer_outputs + [inp_pre[-1]]
     if L - n_dense:
-        dl, layer_outputs = build_moe(meta, tp_size, 1, True, inp=tail)
+        dl, layer_outputs = build_moe(meta, tp_size, 0, False, inp=tail)
         dl.num_layers = L - n_dense
         ms.add_decode_layer(dl)
         tail = layer_outputs + [inp_pre[-1]]
@@ -700,7 +710,7 @@ def _add_v4_layers(ms, meta, tp_size, expand, inp_pre) -> str:
         if lt in seen:
             continue
         current_layers = len(seen)
-        dl, layer_outputs = build(meta, tp_size, li, True, current_layers, inp=tail)
+        dl, layer_outputs = build(meta, tp_size, li, False, current_layers, inp=tail)
         dl.num_layers = counts[lt]
         ms.add_decode_layer(dl)
         tail = layer_outputs + tail[-1:]
@@ -724,26 +734,31 @@ def build_deepseek_spec(meta, tp_size: int, expand: bool,
                              attrs={"axis":[-2]}))
         ms.add_embed(_KernelLayer(f"embed_hc_expand", "expand",
                                 ["x_embed_unsqueeze"], ["x_embed_unsqueeze_expand"],
-                                attrs={"axis":[-2], "values": [meta.hc_mult or 1]}))
+                                attrs={"op_type": "hc_expand", "axis":[-2],
+                                       "values": [meta.hc_mult or 1]}))
         inp_pre=["x_embed_unsqueeze_expand", "x_pos"]
         tail = _add_v4_layers(ms, meta, tp_size, expand, inp_pre)
+        decode_tail = tail
         mix_hc = (2 + meta.hc_mult) * meta.hc_mult
         hc_dim = meta.hc_mult * h
-        ms.add_lm_head(_KernelLayer(f"hc_head_op", "hc_head",
+        ms.add_lm_head(_KernelLayer(f"hc_collapse", "hc_head",
                                         tail, ["hc_head_output"],
                                         weight=[
-                                            WeightSpec(f"hc_head_op.fn", [mix_hc, hc_dim], kind="mla", dtype="float32"),
-                                            WeightSpec(f"hc_head_op.scale", [mix_hc,], kind="mla", dtype="float32"),
-                                            WeightSpec(f"hc_head_op.base", [mix_hc,], kind="mla", dtype="float32"),
+                                            WeightSpec(f"hc_head_op.fn", [mix_hc, hc_dim], kind="mhc", dtype="float32"),
+                                            WeightSpec(f"hc_head_op.scale", [mix_hc,], kind="mhc", dtype="float32"),
+                                            WeightSpec(f"hc_head_op.base", [mix_hc,], kind="mhc", dtype="float32"),
                                         ],
                                         parallel=ParallelSpec(),
-                                        attrs={"hc_mult": meta.hc_mult, "hidden_size": h}))
+                                        attrs={"op_type": "hc_collapse",
+                                               "hc_mult": meta.hc_mult, "hidden_size": h}))
         tail = ["hc_head_output"]
     else:
         inp_pre=["x_embed", "x_pos"]
         tail = _add_v3_layers(ms, meta, tp_size, expand, inp_pre)
+        decode_tail = tail
     if meta.num_nextn_predict_layers:
-        ms.add_decode_layer(_mtp_spec(meta))
+        # mtp 位于 decode 段（先于 lm_head 算子），消费 decode 尾流
+        ms.add_decode_layer(_mtp_spec(meta, decode_tail))
     tail_lm = [
         NormLayer("norm_final", tail, ["y_n", "y_n_residual"], hidden=h, wkind="norm_final"),
         ParallelLmLayer("lm_head", ["y_n"], ["logits"],

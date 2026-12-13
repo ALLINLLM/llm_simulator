@@ -189,7 +189,10 @@ def extract_model_meta(config: dict, config_path: str = "") -> ModelMeta:
     extra: dict[str, Any] = {
         k: int(config[k]) for k in _EXTRA_INT_KEYS if config.get(k) is not None
     }
-    extra.update(profile_cls.extract(config))
+    # profile extract 的 None 值不覆盖 dataclass 默认（如 V4 无 qk_rope_head_dim
+    # 时保留默认 64，避免 builder 除零）
+    extra.update({k: v for k, v in profile_cls.extract(config).items()
+                  if v is not None})
     quant = QuantSpec.from_config(config)
     meta = ModelMeta(
         architecture=architecture, model_type=model_type,

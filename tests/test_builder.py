@@ -155,9 +155,9 @@ def test_deepseek_graph_uses_mla_ops():
     m = extract_model_meta(DEEPSEEK_V3)
     g = build_graph(m)
     types = {o.op_type for o in g.operators}
-    assert {"mla_q_a", "mla_q_b", "mla_kv_a", "mla_kv_b", "attn_mla",
-            "moe_router", "moe_gateup", "moe_down"}.issubset(types)
-    assert "qkv_proj" not in types
+    assert {"mla_q_a", "mla_q_b", "mla_kv_a", "attn_mla",
+            "moe_router", "moe_gateup", "moe_down", "bmm"}.issubset(types)
+    assert "qkv_proj" not in types and "mla_kv_b" not in types
 
 def test_deepseek_graph_expand_counts_layers():
     m = extract_model_meta(DEEPSEEK_V3)
@@ -189,8 +189,8 @@ def test_deepseek_spec_mla_and_moe_layers():
     assert [(d.layer_type, d.num_layers) for d in g.spec.decode_layers] == \
         [("mla_dense", 3), ("mla_moe", 58), ("mtp", 1)]
     types = [o.op_type for o in g.spec.operators]
-    assert {"mla_q_a", "mla_q_b", "mla_kv_a", "mla_kv_b", "attn_mla",
-            "moe_router", "moe_gateup", "moe_down"}.issubset(types)
+    assert {"mla_q_a", "mla_q_b", "mla_kv_a", "attn_mla",
+            "moe_router", "moe_gateup", "moe_down", "bmm"}.issubset(types)
     assert g.spec.embed and g.spec.lm_head and not g.spec.decode_layers[0].sub_layers == []
 
 

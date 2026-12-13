@@ -76,8 +76,8 @@ def test_active_params_respected():
     ms = ModelSpec(id="z", architecture="Z")
     dl = DecodeLayerSpec(name="layer0", layer_type="dense", num_layers=3)
     ms.add_decode_layer(dl)
-    from llmsim.model.layers.base_layer import _WeightsOnlyLayer
-    dl.add(_WeightsOnlyLayer("wonly", weight=[w]))
+    # R21：权重必须挂带算子的层 —— 用 LinearLayer 承载（op 消费该权重）
+    dl.add(LinearLayer("wonly", ["x"], ["y"], op_type="matmul", weight=w))
     from llmsim.model.metadata import extract_model_meta
     meta = extract_model_meta({
         "architectures": ["LlamaForCausalLM"], "model_type": "llama",

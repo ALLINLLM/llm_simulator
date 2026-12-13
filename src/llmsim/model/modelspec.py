@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from .operators import OperatorSpec
-from ..comm.quant import DTYPE_BYTES
+from ..comm.quant import DTYPE_BYTES, _BLOCKED_DTYPES
 from .layers.base_layer import (
     DecodeLayerSpec,
-    MixtureOfExpertsLayer, NormLayer, ParallelLmLayer, VocabEmbeddingLayer,
-    LayerSpec, WeightSpec,
+    LinearLayer, MixtureOfExpertsLayer, NormLayer, ParallelLmLayer,
+    VocabEmbeddingLayer, LayerSpec, WeightSpec,
 )
 from ..graph.ir import TensorSpec
 
@@ -91,6 +92,24 @@ class ModelSpec:
             )
         )
 
+    def _add_scale_tensor(self, weight: WeightSpec, dtype: str, q) -> None:
+        """块量化权重的 scale 张量（quant matmul 的 weight_scale 输入）。
+
+        形状按 block 粒度：[*dims[:-2], ceil(d[-2]/b0), ceil(d[-1]/b1)]；
+        dtype 由 scale_fmt 决定（ue8m0 → fp8 1B，否则 fp32）。"""
+        if not q.block or dtype not in _BLOCKED_DTYPES or len(weight.dims) < 2:
+            return
+        b0, b1 = q.block
+        shape = [*weight.dims[:-2],
+                 math.ceil(weight.dims[-2] / b0), math.ceil(weight.dims[-1] / b1)]
+        name = f"{weight.name}_scale"
+        self.tensors.setdefault(name, TensorSpec(
+            name=name,
+            dtype="fp8" if q.scale_bytes == 1.0 else "fp32",
+            shape=[int(d) for d in shape],
+            static=True,
+        ))
+
     def weight_specs(self):
         """去重展开的全部 WeightSpec（折叠复制经 num_layers 在统计中体现）。
 
@@ -115,25 +134,49 @@ class ModelSpec:
         per_kind_active: dict[str, int] = {}
         dtypes: dict[str, str] = {}
         by_name: dict[str, str] = {}
+        entries: list[tuple[object, WeightSpec, int, bool]] = []
         for layer, w, times in self._iter_weights():
             specs = [w] if isinstance(w, WeightSpec) else list(w)
             for sw in specs:
                 if not isinstance(sw, WeightSpec):
                     continue
-                if sw.buffer:
-                    # buffer 表（rope 等）不计入统计，但落 tensor 供 infershape 取 shape
-                    self._add_weight_tensor(sw, sw.dtype)
-                    continue
-                kind = sw.kind or f"{layer.kernel}.{sw.name.split('.')[-1]}"
-                params = sw.flat_params * times
-                active = (sw.active_params if sw.active_params is not None
-                          else sw.flat_params) * times
-                per_kind[kind] = per_kind.get(kind, 0) + params
-                per_kind_active[kind] = per_kind_active.get(kind, 0) + active
-                dt = resolve_component_dtype(meta, kind, sw.dtype)
-                dtypes[kind] = dt
-                by_name[sw.name] = dt
-                self._add_weight_tensor(sw, dt)
+                entries.append((layer, sw, times, isinstance(layer, NormLayer)))
+
+        def _resolve(kind: str, seed: str) -> str:
+            return resolve_component_dtype(meta, kind, seed)
+
+        # kind dtype 以「非 norm 权重」的 seed 为准（norm 权重 bf16 seed 不得
+        # 覆盖计算权重的解析结果，spec 4.1/4.2）
+        kind_seeds: dict[str, str] = {}
+        norm_seeds: dict[str, str] = {}
+        for _layer, sw, _times, is_norm in entries:
+            kind = sw.kind or "layers"
+            (norm_seeds if is_norm else kind_seeds).setdefault(kind, sw.dtype)
+        kind_seeds = {**norm_seeds, **kind_seeds}
+
+        for layer, sw, times, is_norm in entries:
+            # 量化 matmul 层（LinearLayer/MoE，lm_head 走独立 op 路径除外）
+            # 的 fp8/块量化权重附 scale 张量，供 quant_matmul 引用
+            quant_capable = (isinstance(layer, (LinearLayer, MixtureOfExpertsLayer))
+                             and not isinstance(layer, ParallelLmLayer))
+            kind = sw.kind or f"{layer.kernel}.{sw.name.split('.')[-1]}"
+            if sw.buffer:
+                # buffer 表（rope 等）不计入统计，但落 tensor 供 infershape 取 shape
+                self._add_weight_tensor(sw, sw.dtype)
+                if quant_capable:
+                    self._add_scale_tensor(sw, sw.dtype, q)
+                continue
+            params = sw.flat_params * times
+            active = (sw.active_params if sw.active_params is not None
+                      else sw.flat_params) * times
+            per_kind[kind] = per_kind.get(kind, 0) + params
+            per_kind_active[kind] = per_kind_active.get(kind, 0) + active
+            dt = _resolve(kind, kind_seeds.get(kind, sw.dtype))
+            dtypes[kind] = dt
+            by_name[sw.name] = dt
+            self._add_weight_tensor(sw, dt)
+            if quant_capable:
+                self._add_scale_tensor(sw, dt, q)
         comps = []
         for kind, params in sorted(per_kind.items()):
             dt = dtypes[kind]
