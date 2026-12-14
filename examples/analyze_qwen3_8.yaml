@@ -1,0 +1,9 @@
+# Qwen3.8 通用参数化评估示例（R28 BaseArchProfile：无结构搭建，仅凭超参估算）
+model: "examples/models/qwen3.8"
+backend: h200
+framework:
+  name: vllm
+  tp_size: 8
+  quant: fp8
+  batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
+infer: {input_tokens: 2048, output_tokens: 512}

@@ -72,15 +72,16 @@ class GroupMatmulOperator(MatmulOperator):
             return [[*A[:-1], TOPK, N]]
 
     def infer_flops(self, in_shapes, ctx=None):
-        TOPK = in_shapes[-1][-1]
-        f = super().infer_flops(in_shapes, ctx)
+        """gateup：2·M·K·N×TOPK（每 token 选 TOPK 专家）；down：M 已含 topk
+        维、不重复乘（也不吃 attrs["topk"]，避免与 ids 末维双计）。"""
+        TOPK = int(in_shapes[-1][-1] or 1)
+        f = BmmOperator.infer_flops(self, in_shapes, ctx)
         A = in_shapes[0]
         if len(A) == 4 and A[-2] == TOPK:
-            # moe down
-            return f * TOPK
-        else:
-            # moe gateup
+            # moe down：M 已含 topk
             return f
+        # moe gateup
+        return f * TOPK
 
 
 class QuantGroupMatmulOperator(GroupMatmulOperator):

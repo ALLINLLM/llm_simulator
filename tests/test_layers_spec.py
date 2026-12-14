@@ -25,9 +25,9 @@ from llmsim.model.operators import _ops_dtype_for
     (MixtureOfExpertsLayer("moe", ["x", "rout"], ["y"], num_experts=8,
                            num_experts_per_tok=2, intermediate=64, hidden_size=8,
                            weight=WeightSpec("w", [64 * 8, 8])),
-     ["topk", "matmul", "silu_mul", "matmul"],
-     ["io", "matmul", "activation", "matmul"],
-     ["topk", "moe_gateup", "silu_mul", "moe_down"]),
+     ["topk", "group_matmul", "silu_mul", "group_matmul", "moe_reduce"],
+     ["io", "io", "activation", "io", "io"],
+     ["topk", "moe_gateup", "silu_mul", "moe_down", "moe_reduce"]),
 ])
 def test_layer_maps_to_ops_dtype(layer, kernels, maps_to, op_types):
     ops = layer.op_specs()
@@ -96,7 +96,8 @@ def test_moe_layer_three_ops():
         weight=WeightSpec(name="w_experts", dims=[256 * 8, 128]),
         parallel=ParallelSpec(mode="experts", out_per_card=8),
         fused=True).op_specs()
-    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul", "moe_down"]
+    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul",
+                                        "moe_down", "moe_reduce"]
     assert ops[1].attrs["tp"] == "experts"
 
 def test_moe_layer_hidden_out_and_experts_per_card():
@@ -106,13 +107,13 @@ def test_moe_layer_hidden_out_and_experts_per_card():
         weight=WeightSpec(name="w", dims=[256 * 8, 128]),
         parallel=ParallelSpec(mode="experts", out_per_card=4),
         fused=True).op_specs()
-    _tk, gateup, _act, down = ops
+    _tk, gateup, _act, down, _red = ops
     assert gateup.attrs["hidden_out"] == 2 * 256       # 2*intermediate（gateup 输出宽）
     assert gateup.attrs["num_experts_per_card"] == 4
     assert down.attrs["num_experts_per_card"] == 4
 
 def test_moe_layer_default_experts_per_card_without_parallel():
-    _tk, gateup, _act, down = MixtureOfExpertsLayer(
+    _tk, gateup, _act, down, _red = MixtureOfExpertsLayer(
         name="moe", inputs=["x", "routing"], outputs=["y"],
         num_experts=256, intermediate=2048, hidden_size=7168,
         weight=WeightSpec(name="w", dims=[2048 * 256, 7168]),

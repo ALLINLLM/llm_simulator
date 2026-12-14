@@ -82,11 +82,11 @@ def report_text(result) -> str:
     lines.append("=" * 60)
     lines.append(f"llmsim analysis — {result.meta.architecture}")
     lines.append("=" * 60)
-    lines.append(f"model: {result.meta.model_type} | params ~{result.archprofile_obj.spec.weight_stats.total_params:,} | dtype {result.fw.quant}")
+    lines.append(f"model: {result.meta.model_type} | params ~{result.archprofile_obj.weight_stats.total_params:,} | dtype {result.fw.quant}")
     if getattr(result.meta, "reasoning_type", None):
         lines.append(f"  reasoning     : {result.meta.reasoning_type}")
-    if result.archprofile_obj.spec.weight_stats:
-        ws = result.archprofile_obj.spec.weight_stats
+    if result.archprofile_obj.weight_stats:
+        ws = result.archprofile_obj.weight_stats
         lines.append("[weights]")
         for c in ws.components:
             lines.append(f"  {c.name:<16} {c.params:>15,}  {c.dtype:<5} "
@@ -95,9 +95,9 @@ def report_text(result) -> str:
         lines.append(f"  active_excl_embed: {ws.active_excl_embed:,} excl embed")
         lines.append(f"  active_incl_embed: {ws.active_incl_embed:,} incl embed")
         lines.append(f"  scale overhead: {ws.scale_overhead_bytes / 1e6:.1f} MB")
-    if result.archprofile_obj.spec.weight_stats and getattr(result.archprofile_obj.spec.weight_stats, "active_components", None):
+    if result.archprofile_obj.weight_stats and getattr(result.archprofile_obj.weight_stats, "active_components", None):
         lines.append("[activation]")
-        for c in result.archprofile_obj.spec.weight_stats.active_components:
+        for c in result.archprofile_obj.weight_stats.active_components:
             lines.append(f"  {c['name']:<16} active {c['active_params']:>15,}  "
                          f"({c['frac'] * 100:5.1f}%)")
     lines.append(f"gpu backend: {result.gpu.name} "
@@ -143,8 +143,8 @@ def report_text(result) -> str:
 
 def analysis_to_dict(result: AnalysisResult) -> dict:
     model = dataclass_dict(result.meta)
-    if result.archprofile_obj.spec.weight_stats:
-        ws = result.archprofile_obj.spec.weight_stats
+    if result.archprofile_obj.weight_stats:
+        ws = result.archprofile_obj.weight_stats
         w = dataclass_dict(ws)
         if hasattr(ws, "active_components"):
             w["active_components"] = ws.active_components

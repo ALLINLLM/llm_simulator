@@ -42,10 +42,10 @@ def compute_memory(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framewor
     cp_mode = par.cp_mode
     ep = max(par.ep_size, 1)
 
-    ws = archprofile_obj.spec.weight_stats
+    ws = archprofile_obj.weight_stats
     if ws is None:
-        raise ValueError("spec.weight_stats missing: Graph.__post_init__ must "
-                         "generate weight stats before compute_memory")
+        raise ValueError("weight_stats missing: Graph.__post_init__ must generate "
+                         "weight stats (or BaseArchProfile must carry analytic stats)")
     if par.ep_enabled:
         expt, nonexpt = ws.expert_share(dt)
         weights_gb = (expt / ep + nonexpt / tp / pp) / 1e9

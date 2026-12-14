@@ -49,6 +49,10 @@ class SIMWorker:
 
     def build_and_infer(self):
         archprofile_obj = create_archprofile_obj(self.meta, framework_config=self.sc.framework, expand=self.expand)
+        if getattr(archprofile_obj, "graph", None) is None:
+            # R28：BaseArchProfile 不做结构搭建，无 infershape
+            logger.info("[base] analytic profile: skip graph build/infershape")
+            return archprofile_obj, []
         issues = infer_shapes(archprofile_obj.graph, batch=2, seq=self.sc.infer.input_tokens)
         logger.info(f"*"*60)
         logger.info(f"issues:{issues}")

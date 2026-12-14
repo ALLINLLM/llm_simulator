@@ -70,49 +70,59 @@ def test_fp8_linear_memory_reads_quant_bytes():
 # MixtureOfExpertsLayer
 # ---------------------------------------------------------------------------
 def test_moe_fp8_seed_topk_first_with_fp8_attrs():
+    """fp8 seed 自动推导 act_quant（R25 group_wise 量化路径）。"""
     ops = moe().op_specs()
-    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul", "moe_down"]
-    g, d = ops[1], ops[3]
-    assert g.kernel == "matmul" and d.kernel == "matmul"
-    assert g.attrs["weight_dtype"] == "fp8" and d.attrs["weight_dtype"] == "fp8"
-    assert g.inputs == ["x", "moe.w13.weight"]
-
-
-def test_moe_explicit_act_quant_inserts_pairs():
-    ops = moe(act_quant="fp8").op_specs()
     assert [o.op_type for o in ops] == ["topk", "act_quant", "moe_gateup",
-                                        "silu_mul", "act_quant", "moe_down"]
-    gq = ops[2]
-    assert gq.kernel == "quant_matmul"
-    assert gq.inputs == ["moe_gateup_x_quant", "moe_gateup_x_scale",
-                         "moe.w13.weight", "moe.w13.weight_scale"]
-    dq = ops[5]
-    assert dq.inputs == ["moe_down_x_quant", "moe_down_x_scale",
-                         "moe.w2.weight", "moe.w2.weight_scale"]
-    g, d = ops[1], ops[4]
-    assert g.inputs == ["x"] and g.outputs == ["moe_gateup_x_quant", "moe_gateup_x_scale"]
-    assert d.inputs == ["moe_moe_activation_output"]
+                                        "silu_mul", "act_quant", "moe_down",
+                                        "moe_reduce"]
+    g, d = ops[2], ops[5]
+    assert g.kernel == "quant_group_matmul" and d.kernel == "quant_group_matmul"
+    assert g.attrs["weight_dtype"] == "fp8" and d.attrs["weight_dtype"] == "fp8"
+    assert g.inputs == ["moe_gateup_x_quant", "moe_gateup_x_scale",
+                        "moe.w13.weight", "moe.w13.weight_scale",
+                        "moe_moe_topk_ids"]
+    assert d.inputs[-1] == "moe_moe_topk_ids"
 
 
-def test_bf16_moe_keeps_matmul_kernels():
+def test_moe_explicit_act_quant_equals_auto():
+    """显式 act_quant 与 seed-dtype 自动推导等价。"""
+    auto = [o.op_type for o in moe().op_specs()]
+    explicit = [o.op_type for o in moe(act_quant="fp8").op_specs()]
+    assert auto == explicit == ["topk", "act_quant", "moe_gateup",
+                                "silu_mul", "act_quant", "moe_down", "moe_reduce"]
+
+
+def test_bf16_moe_keeps_group_matmul_kernels():
     ops = moe(weight=WeightSpec("seed", [1], dtype="bf16")).op_specs()
-    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul", "moe_down"]
-    assert ops[1].kernel == "matmul" and ops[3].kernel == "matmul"
+    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul",
+                                        "moe_down", "moe_reduce"]
+    assert ops[1].kernel == "group_matmul" and ops[3].kernel == "group_matmul"
 
 
-def test_fp4_moe_keeps_matmul_kernels():
+def test_fp4_moe_also_takes_quant_path():
+    """fp4 已纳入量化 dtype 家族（_QUANT_DTYPES）：同样走 quant 对 + group。"""
     ops = moe(weight=WeightSpec("seed", [1], dtype="fp4")).op_specs()
-    assert ops[1].kernel == "matmul"
+    assert [o.op_type for o in ops] == ["topk", "act_quant", "moe_gateup",
+                                        "silu_mul", "act_quant", "moe_down",
+                                        "moe_reduce"]
+    assert ops[2].kernel == "quant_group_matmul"
 
 
 def test_moe_group_shapes_and_flops():
     ops = moe(act_quant="fp8").op_specs()
     gq = ops[2]
-    ins = [[2, 4, 32], [2, 4, 1], [8, 32, 128], [1, 1]]
-    assert gq.infer_shapes(ins) == [[2, 4, 128]]
+    # gateup：[b,s,h] × w13[E,h,2mi] × topk_ids → [b,s,topk,2mi]
+    ins = [[2, 4, 32], [2, 4, 1], [8, 32, 128], [1, 1], [2, 4, 2]]
+    assert gq.infer_shapes(ins) == [[2, 4, 2, 128]]
     dq = ops[5]
-    ins_d = [[2, 4, 2, 64], [2, 4, 2, 1], [8, 64, 32], [1, 1]]
+    # down：[b,s,topk,mi] × w2[E,mi,h] × topk_ids → [b,s,topk,h]
+    ins_d = [[2, 4, 2, 64], [2, 4, 2, 1], [8, 64, 32], [1, 1], [2, 4, 2]]
     assert dq.infer_shapes(ins_d) == [[2, 4, 2, 32]]
+    # down 的 M 已含 topk 维：flops 不再乘 TOPK/attrs topk（双计修复）
+    f_down = dq.infer_flops(ins_d)
+    assert f_down == 2 * (2 * 4 * 2) * 64 * 32
+    f_gateup = gq.infer_flops(ins)
+    assert f_gateup == 2 * (2 * 4) * 32 * 128 * 2
 
 
 # ---------------------------------------------------------------------------
@@ -142,9 +152,9 @@ def test_v3_fp8_graph_quant_pairs_and_scale_tensors():
         i = names.index(o.name)
         assert ops[i - 1].kernel == "quant", o.name
     # scale 张量：folded deepseek builder 权重名带 _l{li} 后缀
-    assert g.tensors["w_q_a_scale"].shape == [12, 56]
-    assert g.tensors["w_q_a_scale"].dtype == "fp8"      # ue8m0 scale
-    assert g.tensors["moe_experts.w13.weight_scale"].shape == [257, 56, 32]
+    assert g.tensors["w_q_a_l0_scale"].shape == [12, 56]
+    assert g.tensors["w_q_a_l0_scale"].dtype == "fp8"    # ue8m0 scale
+    assert g.tensors["moe_experts_l1.w13.weight_scale"].shape == [257, 56, 32]
 
 
 def test_v3_fp8_graph_infers_clean_and_totals_unchanged():
@@ -166,11 +176,12 @@ def test_mixed_dtype_attention_bf16_no_quant_experts_fp8_quant():
     # attention pin bf16 → mla 线性层保持普通 matmul（无 quant 对）
     assert all(o.kernel != "quant_matmul"
                for o in ops if o.name.startswith("mla_"))
-    assert g.tensors["w_q_a"].dtype == "bf16"
-    # dense 前缀（mlp→fp8）走量化 matmul；MoE 专家保持三算子（权重 dtype 权威）
+    assert g.tensors["w_q_a_l0"].dtype == "bf16"
+    # dense 前缀（mlp→fp8）走量化 matmul；MoE 专家（fp8_e4m3）走量化 group
     assert any(o.kernel == "quant_matmul"
                for o in ops if o.name.startswith(("gateup", "down")))
-    assert all(o.kernel == "matmul" for o in ops if o.op_type == "moe_gateup")
+    assert all(o.kernel == "quant_group_matmul"
+               for o in ops if o.op_type == "moe_gateup")
 
 
 def test_v4_fp4_experts_no_quant_group_matmul():
@@ -211,8 +222,8 @@ def test_builder_weights_carry_scale_dims():
     for w in fp8_ws:
         assert w.scale_dims and w.scale_dtype, w.name
         assert f"{w.name}_scale" in g.tensors, w.name
-    # scale 形状按 block 粒度：w_q_a [1536,7168] block 128 → [12, 56]
-    w_q_a = next(w for w in fp8_ws if w.name == "w_q_a")
+    # scale 形状按 block 粒度：w_q_a_l0 [1536,7168] block 128 → [12, 56]
+    w_q_a = next(w for w in fp8_ws if w.name == "w_q_a_l0")
     assert w_q_a.scale_dims == [12, 56] and w_q_a.scale_dtype == "fp8"
     # bf16 权重（attention pin）无 scale
     assert all(w.scale_dims is None

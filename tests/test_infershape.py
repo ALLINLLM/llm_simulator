@@ -97,8 +97,11 @@ def test_deepseek_infershape_no_errors():
     g = build_graph(m, tp_size=2)
     issues = infer_shapes(g, batch=2, seq=64)
     assert [i for i in issues if i.level == "error"] == []
-    assert g.tensors["q_latent"].shape == [2, 64, 1536]
-    assert g.tensors["ctx"].shape[0:2] == [2, 64]
+    # 折叠 spec 以 expand=True 构建（_l{li} 后缀）+ num_layers 计数：
+    # dense 前缀 = _l0，稀疏 moe 组 = _l1
+    assert g.tensors["q_latent_l0"].shape == [2, 64, 1536]
+    assert g.tensors["q_latent_l1"].shape == [2, 64, 1536]
+    assert g.tensors["ctx_l1"].shape[0:2] == [2, 64]
 
 
 def test_deepseek_v4_infershape_no_errors():

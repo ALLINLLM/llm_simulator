@@ -73,17 +73,28 @@ def _graph_flops(graph: "Graph", tokens: int, kv_len: int | None = None,
     return float(total - attn + a_coef * attn)
 
 
-def _flops_prefill(graph: "Graph", input_tokens: int, num_requests: int, calib: dict,
+def _profile_flops(prof: "ArchProfile", tokens: int, kv_len: int | None,
+                   tp: int = 1, ep: int = 1, calib: dict | None = None) -> float:
+    """R28：有 graph 走图驱动；BaseArchProfile（graph=None）走参数化解析。"""
+    graph = getattr(prof, "graph", None)
+    if graph is None:
+        a_coef = float((calib or {}).get("attention_coef", 1.0))
+        return float(prof.estimate_flops(tokens, kv_len=kv_len, tp=tp, ep=ep,
+                                         attention_coef=a_coef))
+    return _graph_flops(graph, tokens, kv_len, tp, ep, calib)
+
+
+def _flops_prefill(prof: "ArchProfile", input_tokens: int, num_requests: int, calib: dict,
                    tp: int = 1, ep: int = 1) -> int:
-    """prefill：graph 驱动（每 request 每 GPU）* request 数。"""
-    per_req = _graph_flops(graph, max(int(input_tokens), 1), None, max(tp, 1), max(ep, 1), calib)
+    """prefill：单 request 每 GPU * request 数。"""
+    per_req = _profile_flops(prof, max(int(input_tokens), 1), None, max(tp, 1), max(ep, 1), calib)
     return int(per_req * max(int(num_requests), 1))
 
 
-def _flops_decode_token(graph: "Graph", calib: dict, tp: int = 1, kv_len: int = 1,
+def _flops_decode_token(prof: "ArchProfile", calib: dict, tp: int = 1, kv_len: int = 1,
                         ep: int = 1) -> float:
-    """decode 每 token：graph 驱动（单 token 每 request 每 GPU）。"""
-    return _graph_flops(graph, 1, max(kv_len, 1), max(tp, 1), max(ep, 1), calib)
+    """decode 每 token：单 token 每 request 每 GPU。"""
+    return _profile_flops(prof, 1, max(kv_len, 1), max(tp, 1), max(ep, 1), calib)
 
 
 def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
@@ -118,14 +129,14 @@ def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framew
     num_req_replicas = max(1, -(-num_req // dp))  # ceil per-replica request subset
     eff_batch = min(num_req_replicas, fw.batch.max_num_seqs) or 1
 
-    prefill_flops = _flops_prefill(archprofile_obj.graph, eff_input, num_req_replicas, calib,
+    prefill_flops = _flops_prefill(archprofile_obj, eff_input, num_req_replicas, calib,
                                    tp=par.tp_size, ep=ep)
     if par.cp_mode in ("dcp", "pcp"):
         prefill_flops = int(prefill_flops / cp)
 
     kv_base = input_tokens + system_tokens
     # decode 用平均 KV 长度（摊薄首 token 后的均值），至少 1
-    per_tok = _flops_decode_token(archprofile_obj.graph, calib, tp=par.tp_size,
+    per_tok = _flops_decode_token(archprofile_obj, calib, tp=par.tp_size,
                                   kv_len=max(kv_base + output_tokens // 2, 1), ep=ep)
     if par.cp_mode == "dcp":
         per_tok = per_tok / cp
@@ -142,7 +153,7 @@ def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framew
     gpu_bound = t_gpu_decode_step >= t_cpu_decode_step
 
     if calib.get("decode_weights_bounded", True):
-        param_bytes = archprofile_obj.spec.weight_stats.total_params * DTYPE_BYTES.get(fw.quant, 2.0) / fw.tp_size / max(fw.pp_size, 1)
+        param_bytes = archprofile_obj.weight_stats.total_params * DTYPE_BYTES.get(fw.quant, 2.0) / fw.tp_size / max(fw.pp_size, 1)
         t_stream = param_bytes / (gpu.mem_bw_gbps * 1e9)
         decode_step_time_s = max(decode_step_time_s, t_stream * eff_batch)
         if decode_step_time_s >= t_cpu_decode_step:
@@ -158,17 +169,17 @@ def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framew
     throughput_tps = dp * eff_batch / max(decode_step_time_s, 1e-12)  # DP replicas in parallel
 
     chunk = fw.chunked_prefill.chunk_size_tokens if fw.chunked_prefill.enabled else eff_input
-    first_chunk_flops = _flops_prefill(archprofile_obj.graph, min(chunk, eff_input), max(num_req_replicas, 1), calib,
+    first_chunk_flops = _flops_prefill(archprofile_obj, min(chunk, eff_input), max(num_req_replicas, 1), calib,
                                        tp=par.tp_size, ep=ep)
     first_chunk_time = first_chunk_flops / tflops
     queue_wait = first_chunk_time * max(0, num_req_replicas - 1)
     ttft_s = first_chunk_time + queue_wait
 
     if reasoning_tokens > 0:
-        think_flops = _flops_prefill(archprofile_obj.graph, max(1, system_tokens + reasoning_tokens),
+        think_flops = _flops_prefill(archprofile_obj, max(1, system_tokens + reasoning_tokens),
                                      max(num_req_replicas, 1), calib, tp=par.tp_size, ep=ep)
         think_time_s = think_flops / tflops
-        ans_flops = _flops_prefill(archprofile_obj.graph, prefill_input, max(num_req_replicas, 1), calib,
+        ans_flops = _flops_prefill(archprofile_obj, prefill_input, max(num_req_replicas, 1), calib,
                                    tp=par.tp_size, ep=ep)
         answer_time_s = (ans_flops - think_flops) / tflops
     else:

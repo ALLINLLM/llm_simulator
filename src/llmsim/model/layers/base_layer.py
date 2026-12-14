@@ -172,7 +172,7 @@ class LinearLayer(LayerSpec):
         x_q, x_s = f"{self.name}_x_quant", f"{self.name}_x_scale"
         quant = create_operator(f"{self.name}_quant", "quant", list(self._act_inputs),
                                 [x_q, x_s],
-                                {"op_type": "act_quant", "quant_dtype": aq, "group_wise":w.quant_block[-1]})
+                                {"op_type": "act_quant", "quant_dtype": aq, "group_wise": (w.quant_block[-1] if w.quant_block else None)})
         attrs = dict(ops[0].attrs)
         qmm = create_operator(self.name, "quant_matmul",
                               [x_q, x_s, w.name, f"{w.name}_scale"],
@@ -330,6 +330,7 @@ class MixtureOfExpertsLayer(LayerSpec):
             tid2eid = WeightSpec(name=f"{name}.tid2eid.weight",
                                 dims=[vocab_size, self.num_experts_per_tok],
                                 dtype="int32", kind=weight_kind)
+            tid2eid.buffer = True     # token-id→expert 查找表：路由元数据，非参数
             weights.append(tid2eid)
 
     def _resolved_act_quant(self) -> str:
@@ -352,9 +353,11 @@ class MixtureOfExpertsLayer(LayerSpec):
         topk_ids = f"{self.name}_moe_topk_ids"
         topk_weights = f"{self.name}_moe_topk_weights"
         if self.mlp_type == "hash_moe":
-            # V4 hash_moe 路由由 token id 直接散列：无权重（对齐旧 V4 count 无 router 项）
+            # V4 hash_moe 路由由 token id 查 tid2eid 表（无 router 权重参数）
+            tid2eid = self.weight[-1]
             topk = create_operator(f"{self.name}_hash_moe_router", "hash_moe_router",
-                                    [self.inputs[1], "input_ids"], [topk_weights, topk_ids], attrs=attrs)
+                                    [self.inputs[1], "input_ids", tid2eid.name],
+                                    [topk_weights, topk_ids], attrs=attrs)
         else:
             topk = create_operator(f"{self.name}_moe_topk", "topk",
                                             [self.inputs[1]], [topk_weights, topk_ids], attrs)
@@ -373,7 +376,7 @@ class MixtureOfExpertsLayer(LayerSpec):
             gq_out, gq_scale = f"{self.name}_gateup_x_quant", f"{self.name}_gateup_x_scale"
             gq = create_operator(f"{self.name}_gateup_act", "quant",
                                  [self.inputs[0]], [gq_out, gq_scale],
-                                 {"op_type": "act_quant", "quant_dtype": aq, "group_wise":w13.quant_block[-1]})
+                                 {"op_type": "act_quant", "quant_dtype": aq, "group_wise": (w13.quant_block[-1] if w13.quant_block else None)})
             gateup = create_operator(f"{self.name}_moe_gateup", "quant_group_matmul",
                                      [gq_out, gq_scale] + gateup_weights+[topk_ids], [gateup_out], attrs)
         else:
@@ -392,7 +395,7 @@ class MixtureOfExpertsLayer(LayerSpec):
             dq_out, dq_scale = f"{self.name}_down_x_quant", f"{self.name}_down_x_scale"
             dq = create_operator(f"{self.name}_down_act", "quant",
                                  [act_out], [dq_out, dq_scale],
-                                 {"op_type": "act_quant", "quant_dtype": aq, "group_wise":w2.quant_block[-1]})
+                                 {"op_type": "act_quant", "quant_dtype": aq, "group_wise": (w2.quant_block[-1] if w2.quant_block else None)})
             down = create_operator(f"{self.name}_moe_down", "quant_group_matmul",
                                    [dq_out, dq_scale] + down_weights+[topk_ids], [down_out], attrs)
         else:

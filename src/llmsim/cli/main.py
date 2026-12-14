@@ -39,7 +39,7 @@ def _cmd_gen_deploy(args) -> int:
     sim_engine = SIMEngine(config=args.config, gpu_yaml=args.gpu_yaml, cpu_yaml=args.cpu_yaml, expand=args.expand, outdir=args.outdir)
     plan = gen_deploy(sim_engine.sim_worker.cfg.get("model"), sim_engine.sim_worker.meta,
                       sim_engine.sim_worker.sc.framework, framework=args.framework,
-                      total_params=sim_engine.sim_worker.archprofile_obj.spec.weight_stats.total_params)
+                      total_params=sim_engine.sim_worker.archprofile_obj.weight_stats.total_params)
     print("=" * 60)
     print(f"framework: {plan.framework}")
     print("command:")

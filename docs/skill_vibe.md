@@ -32,3 +32,5 @@
         topk_weights = f"{self.name}_moe_topk_weights"
         topk = create_operator(f"{self.name}_moe_topk", "topk",
                                          [self.inputs[1]], [topk_weights, topk_ids], attrs)内容，先对专家选择；
+
+28、在现有的基础上增加一个baseArchProfile，支持通用的model评估，不需要再进行模型结构搭建；
