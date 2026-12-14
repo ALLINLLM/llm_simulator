@@ -51,7 +51,7 @@ def test_cli_analyze_deepseek_v3_example(tmp_path):
     graph = json.loads((out / "graph.json").read_text())
     assert payload["framework"]["quant"] == "fp8"
     assert "excl embed" in text and "36," in text
-    assert any(op["name"] == "mla_q_a" for op in graph["operators"])
+    assert any(op["name"].startswith("mla_q_a") for op in graph["operators"])
     assert spec_stats(extract_model_meta(V3)).total_params == \
         payload["model"]["weights"]["total_params"]
 

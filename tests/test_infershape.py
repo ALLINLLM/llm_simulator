@@ -19,8 +19,10 @@ def test_dense_tp1():
     assert g.tensor("x_embed").shape == [2, 64, 128]
     assert g.tensor("qkv").shape == [2, 64, (8 + 2 * 4) * 16]
     assert g.tensor("ctx").shape == [2, 64, 8 * 16]
-    assert g.tensor("logits").shape == [2, 64, 1000]
-    assert g.tensor("probs").shape == [2, 64, 1000]
+    # lm_head 前的 index_array 做 last-token gather：logits/probs 仅采样位置
+    assert g.tensor("y_n_index_array").shape == [2, 1, 128]
+    assert g.tensor("logits").shape == [2, 1, 1000]
+    assert g.tensor("probs").shape == [2, 1, 1000]
 
 
 def test_dense_fused_attention_shapes():

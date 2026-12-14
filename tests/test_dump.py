@@ -55,9 +55,9 @@ def test_dot_edge_direction(tmp_path):
     ms.add_lm_head(_EdgeConsumer("consumer"))
     g = Graph(meta=meta(), spec=ms)
     text = dump_dot(g, tmp_path).read_text()
-    assert '"producer" -> "t_data"' in text
-    assert '"t_data" -> "consumer"' in text
-    assert '"t_data" -> "producer"' not in text
+    assert '"producer_matmul" -> "t_data"' in text
+    assert '"t_data" -> "consumer_activation"' in text
+    assert '"t_data" -> "producer_matmul"' not in text
     assert '"consumer" -> "t_data"' not in text
 
 
@@ -74,11 +74,11 @@ def test_dot_collapsed_other_layers(tmp_path):
     text = dump_dot(g, tmp_path).read_text()
     assert all(ord(c) < 128 for c in text)
     assert "of 3" in text and "layer 1..2" in text
-    assert '"layer0_down" -> "y_mlp"' in text
+    assert '"layer0_down_matmul" -> "y_mlp"' in text
     assert '"y_mlp" -> "layer_more_3"' in text
     assert '"layer_more_3" -> "y_mlp_final"' in text
-    assert '"y_mlp_final" -> "norm_final"' in text
-    assert '"y_mlp" -> "norm_final"' not in text
+    assert '"y_mlp_final" -> "norm_final_norm"' in text
+    assert '"y_mlp" -> "norm_final_norm"' not in text
     assert '"y_mlp_final" [shape=box' in text
 
 
@@ -93,9 +93,9 @@ def test_dot_expanded_serial_layers(tmp_path):
     g = build_graph(_layer_meta(2), tp_size=1, expand=True)
     infer_shapes(g, batch=1, seq=8)
     text = dump_dot(g, tmp_path).read_text()
-    assert '"layer0_down" -> "y_mlp_l0"' in text
-    assert '"y_mlp_l0" -> "norm_pre1"' in text
-    assert '"norm_pre1" -> "x_pre_l1"' in text
-    assert '"layer1_down" -> "y_mlp_l1"' in text
-    assert '"y_mlp_l1" -> "norm_final"' in text
+    assert '"layer0_down_matmul" -> "y_mlp_l0"' in text
+    assert '"y_mlp_l0" -> "norm_pre1_norm"' in text
+    assert '"norm_pre1_norm" -> "x_pre_l1"' in text
+    assert '"layer1_down_matmul" -> "y_mlp_l1"' in text
+    assert '"y_mlp_l1" -> "norm_final_norm"' in text
     assert "layer_more" not in text

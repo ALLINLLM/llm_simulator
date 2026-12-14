@@ -7,8 +7,8 @@ from .operators import OperatorSpec
 from ..comm.quant import DTYPE_BYTES
 from .layers.base_layer import (
     DecodeLayerSpec,
-    MixtureOfExpertsLayer, NormLayer, ParallelLmLayer, VocabEmbeddingLayer,
-    LayerSpec, WeightSpec,
+    NormLayer, ParallelLmLayer,
+    VocabEmbeddingLayer, LayerSpec, WeightSpec,
 )
 from ..graph.ir import TensorSpec
 
@@ -80,8 +80,10 @@ class ModelSpec:
             if w is not None:
                 yield l, w, 1
                 
-    def _add_weight_tensor(self, weight: WeightSpec, dtype:str):
-        """把layer weight bias进行张量初始"""
+    def _add_weight_tensor(self, weight: WeightSpec, dtype: str):
+        """weight 落位为静态张量；块量化权重的 scale 随 weight 一起落位
+        （R25：scale 形状/dtype 由 WeightSpec.scale_dims/scale_dtype 承载，
+        层构造时经 bind_scale 绑定）。"""
         self.tensors.setdefault(weight.name,
             TensorSpec(
                 name=weight.name,
@@ -90,6 +92,14 @@ class ModelSpec:
                 static=True
             )
         )
+        if weight.scale_dims:
+            name = f"{weight.name}_scale"
+            self.tensors.setdefault(name, TensorSpec(
+                name=name,
+                dtype=weight.scale_dtype or "fp32",
+                shape=[int(d) for d in weight.scale_dims],
+                static=True,
+            ))
 
     def weight_specs(self):
         """去重展开的全部 WeightSpec（折叠复制经 num_layers 在统计中体现）。
@@ -115,25 +125,41 @@ class ModelSpec:
         per_kind_active: dict[str, int] = {}
         dtypes: dict[str, str] = {}
         by_name: dict[str, str] = {}
+        entries: list[tuple[object, WeightSpec, int, bool]] = []
         for layer, w, times in self._iter_weights():
             specs = [w] if isinstance(w, WeightSpec) else list(w)
             for sw in specs:
                 if not isinstance(sw, WeightSpec):
                     continue
-                if sw.buffer:
-                    # buffer 表（rope 等）不计入统计，但落 tensor 供 infershape 取 shape
-                    self._add_weight_tensor(sw, sw.dtype)
-                    continue
-                kind = sw.kind or f"{layer.kernel}.{sw.name.split('.')[-1]}"
-                params = sw.flat_params * times
-                active = (sw.active_params if sw.active_params is not None
-                          else sw.flat_params) * times
-                per_kind[kind] = per_kind.get(kind, 0) + params
-                per_kind_active[kind] = per_kind_active.get(kind, 0) + active
-                dt = resolve_component_dtype(meta, kind, sw.dtype)
-                dtypes[kind] = dt
-                by_name[sw.name] = dt
-                self._add_weight_tensor(sw, dt)
+                entries.append((layer, sw, times, isinstance(layer, NormLayer)))
+
+        def _resolve(kind: str, seed: str) -> str:
+            return resolve_component_dtype(meta, kind, seed)
+
+        # kind dtype 以「非 norm 权重」的 seed 为准（norm 权重 bf16 seed 不得
+        # 覆盖计算权重的解析结果，spec 4.1/4.2）
+        kind_seeds: dict[str, str] = {}
+        norm_seeds: dict[str, str] = {}
+        for _layer, sw, _times, is_norm in entries:
+            kind = sw.kind or "layers"
+            (norm_seeds if is_norm else kind_seeds).setdefault(kind, sw.dtype)
+        kind_seeds = {**norm_seeds, **kind_seeds}
+
+        for layer, sw, times, is_norm in entries:
+            kind = sw.kind or f"{layer.kernel}.{sw.name.split('.')[-1]}"
+            if sw.buffer:
+                # buffer 表（rope 等）不计入统计，但落 tensor 供 infershape 取 shape
+                self._add_weight_tensor(sw, sw.dtype)
+                continue
+            params = sw.flat_params * times
+            active = (sw.active_params if sw.active_params is not None
+                      else sw.flat_params) * times
+            per_kind[kind] = per_kind.get(kind, 0) + params
+            per_kind_active[kind] = per_kind_active.get(kind, 0) + active
+            dt = _resolve(kind, kind_seeds.get(kind, sw.dtype))
+            dtypes[kind] = dt
+            by_name[sw.name] = dt
+            self._add_weight_tensor(sw, dt)
         comps = []
         for kind, params in sorted(per_kind.items()):
             dt = dtypes[kind]

@@ -64,6 +64,23 @@ def test_glm5_graph_infers_clean():
     assert any("moe_router" in o.name for o in g.operators)
 
 
+def test_glm5_fp8_quant_pairs_and_fp8_weights():
+    """R20/R22 对齐：GLM fp8 模型权重解析为 fp8，线性层插 quant 对。"""
+    m = extract_model_meta(GLM5)
+    from helpers import build_graph
+    g = build_graph(m, tp_size=2)
+    qmms = [o for o in g.operators if o.kernel == "quant_matmul"]
+    assert qmms, "fp8 GLM graph must contain quant_matmul ops"
+    names = [o.name for o in g.operators]
+    for o in qmms:
+        i = names.index(o.name)
+        assert names[i - 1].endswith("_quant"), o.name
+    assert g.tensors["embed.weight"].dtype == "bf16"     # fixed 组件
+    ws = spec_stats(m)
+    layers = next(c for c in ws.components if c.name == "layers")
+    assert layers.dtype == "fp8"
+
+
 def test_glm5_dense_prefix_respected():
     cfg = dict(GLM5, num_hidden_layers=4, first_k_dense_replace=2)
     m = extract_model_meta(cfg)

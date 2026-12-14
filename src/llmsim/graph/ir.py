@@ -86,6 +86,10 @@ def link_tensors(graph: "Graph") -> None:
         for out_name in op.outputs:
             t = tensors.setdefault(out_name, TensorSpec(name=out_name))
             t.producer = op.name
+            if op.kernel == "quant":
+                # QuantOp 输出：(x_quant 按 quant_dtype, x_scale 恒 fp32)
+                t.dtype = (str(op.attrs.get("quant_dtype") or "fp8")
+                           if out_name == op.outputs[0] else "fp32")
         for inp_name in op.inputs:
             t = tensors.setdefault(inp_name, TensorSpec(name=inp_name))
             if op.name not in t.consumers:

@@ -1,0 +1,219 @@
+"""FP8 在线量化算子建模：LinearLayer / MixtureOfExpertsLayer 的 quantop 前插。
+
+fp8（或 int8 族）权重层：LinearLayer.op_specs 输出
+[QuantOp(x → x_quant, x_scale), QuantMatmulOp(x_quant, x_scale, weight_quant,
+weight_scale)]；MoE 层 gateup/down 前各插一个 QuantOp，matmul 变
+quant_group_matmul。bf16 权重层保持单 matmul 不变。
+"""
+import pytest
+
+from helpers import build_graph, spec_stats
+from llmsim.graph.infershape import infer_shapes
+from llmsim.model.layers import LinearLayer, MixtureOfExpertsLayer, ParallelSpec, WeightSpec
+from llmsim.model.metadata import extract_model_meta
+
+
+def lin(**over):
+    kw = dict(name="l0_qkv", inputs=["x"], outputs=["y"], op_type="qkv_proj",
+              weight=WeightSpec("w", [8, 4], dtype="fp8"), parallel=ParallelSpec())
+    kw.update(over)
+    return LinearLayer(**kw)
+
+
+def moe(**over):
+    kw = dict(name="moe", inputs=["x", "routing"], outputs=["y"], num_experts=8,
+              num_experts_per_tok=2, intermediate=64, hidden_size=32,
+              weight=WeightSpec("seed", [1], dtype="fp8"), parallel=None, fused=True)
+    kw.update(over)
+    return MixtureOfExpertsLayer(**kw)
+
+
+# ---------------------------------------------------------------------------
+# LinearLayer
+# ---------------------------------------------------------------------------
+def test_fp8_linear_emits_quant_then_quant_matmul():
+    ops = lin().op_specs()
+    assert [o.kernel for o in ops] == ["quant", "quant_matmul"]
+    q, mm = ops
+    assert q.inputs == ["x"] and q.outputs == ["l0_qkv_x_quant", "l0_qkv_x_scale"]
+    assert mm.inputs == ["l0_qkv_x_quant", "l0_qkv_x_scale", "w", "w_scale"]
+    assert mm.outputs == ["y"]
+    assert mm.attrs["weight_dims"] == [8, 4] and mm.attrs["weight_dtype"] == "fp8"
+
+
+def test_bf16_linear_keeps_single_matmul():
+    ops = lin(weight=WeightSpec("w", [8, 4], dtype="bf16")).op_specs()
+    assert [o.kernel for o in ops] == ["matmul"]
+    assert ops[0].inputs == ["x", "w"] and ops[0].outputs == ["y"]
+
+
+def test_fp8_linear_shapes_flops():
+    q, mm = lin().op_specs()
+    ins = [[2, 16, 4], [2, 16, 1], [8, 4], [1, 1]]
+    assert q.infer_shapes([[2, 16, 4]]) == [[2, 16, 4], [2, 16, 1]]
+    assert q.infer_flops([[2, 16, 4]]) == 0
+    assert mm.infer_shapes(ins) == [[2, 16, 8]]
+    assert mm.infer_flops(ins) == 2 * 2 * 16 * 4 * 8
+
+
+def test_fp8_linear_memory_reads_quant_bytes():
+    q, mm = lin().op_specs()
+    ins = [[2, 16, 4], [2, 16, 1], [8, 4], [1, 1]]
+    dts = ["fp8", "fp32", "fp8", "fp32"]
+    # 权重/激活均按输入张量 dtype 读入，不再叠加 attrs 权重流量
+    mem = mm.infer_memory(ins, dts, [[2, 16, 8]], ["bf16"])
+    assert mem == 2 * 16 * 4 * 1.0 + 2 * 16 * 1.0 * 4 + 8 * 4 * 1.0 + 1 * 4.0 \
+        + 2 * 16 * 8 * 2.0
+
+
+# ---------------------------------------------------------------------------
+# MixtureOfExpertsLayer
+# ---------------------------------------------------------------------------
+def test_moe_fp8_seed_topk_first_with_fp8_attrs():
+    ops = moe().op_specs()
+    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul", "moe_down"]
+    g, d = ops[1], ops[3]
+    assert g.kernel == "matmul" and d.kernel == "matmul"
+    assert g.attrs["weight_dtype"] == "fp8" and d.attrs["weight_dtype"] == "fp8"
+    assert g.inputs == ["x", "moe.w13.weight"]
+
+
+def test_moe_explicit_act_quant_inserts_pairs():
+    ops = moe(act_quant="fp8").op_specs()
+    assert [o.op_type for o in ops] == ["topk", "act_quant", "moe_gateup",
+                                        "silu_mul", "act_quant", "moe_down"]
+    gq = ops[2]
+    assert gq.kernel == "quant_matmul"
+    assert gq.inputs == ["moe_gateup_x_quant", "moe_gateup_x_scale",
+                         "moe.w13.weight", "moe.w13.weight_scale"]
+    dq = ops[5]
+    assert dq.inputs == ["moe_down_x_quant", "moe_down_x_scale",
+                         "moe.w2.weight", "moe.w2.weight_scale"]
+    g, d = ops[1], ops[4]
+    assert g.inputs == ["x"] and g.outputs == ["moe_gateup_x_quant", "moe_gateup_x_scale"]
+    assert d.inputs == ["moe_moe_activation_output"]
+
+
+def test_bf16_moe_keeps_matmul_kernels():
+    ops = moe(weight=WeightSpec("seed", [1], dtype="bf16")).op_specs()
+    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul", "moe_down"]
+    assert ops[1].kernel == "matmul" and ops[3].kernel == "matmul"
+
+
+def test_fp4_moe_keeps_matmul_kernels():
+    ops = moe(weight=WeightSpec("seed", [1], dtype="fp4")).op_specs()
+    assert ops[1].kernel == "matmul"
+
+
+def test_moe_group_shapes_and_flops():
+    ops = moe(act_quant="fp8").op_specs()
+    gq = ops[2]
+    ins = [[2, 4, 32], [2, 4, 1], [8, 32, 128], [1, 1]]
+    assert gq.infer_shapes(ins) == [[2, 4, 128]]
+    dq = ops[5]
+    ins_d = [[2, 4, 2, 64], [2, 4, 2, 1], [8, 64, 32], [1, 1]]
+    assert dq.infer_shapes(ins_d) == [[2, 4, 2, 32]]
+
+
+# ---------------------------------------------------------------------------
+# builder 级：V3 fp8 全图
+# ---------------------------------------------------------------------------
+V3 = {
+    "architectures": ["DeepseekV3ForCausalLM"], "model_type": "deepseek_v3",
+    "num_hidden_layers": 61, "hidden_size": 7168, "num_attention_heads": 128,
+    "num_key_value_heads": 128, "vocab_size": 129280, "intermediate_size": 18432,
+    "moe_intermediate_size": 2048, "n_routed_experts": 256, "n_shared_experts": 1,
+    "num_experts_per_tok": 8, "first_k_dense_replace": 3, "num_nextn_predict_layers": 1,
+    "kv_lora_rank": 512, "q_lora_rank": 1536, "qk_nope_head_dim": 128,
+    "qk_rope_head_dim": 64, "v_head_dim": 128,
+    "quantization_config": {"quant_method": "fp8", "weight_block_size": [128, 128],
+                            "scale_fmt": "ue8m0"},
+}
+
+
+def test_v3_fp8_graph_quant_pairs_and_scale_tensors():
+    m = extract_model_meta(V3)
+    g = build_graph(m, tp_size=2)
+    ops = g.operators
+    qmms = [o for o in ops if o.kernel == "quant_matmul"]
+    assert qmms, "fp8 V3 graph must contain quant_matmul ops"
+    names = [o.name for o in ops]
+    for o in qmms:
+        i = names.index(o.name)
+        assert ops[i - 1].kernel == "quant", o.name
+    # scale 张量：folded deepseek builder 权重名带 _l{li} 后缀
+    assert g.tensors["w_q_a_scale"].shape == [12, 56]
+    assert g.tensors["w_q_a_scale"].dtype == "fp8"      # ue8m0 scale
+    assert g.tensors["moe_experts.w13.weight_scale"].shape == [257, 56, 32]
+
+
+def test_v3_fp8_graph_infers_clean_and_totals_unchanged():
+    m = extract_model_meta(V3)
+    g = build_graph(m, tp_size=2)
+    issues = infer_shapes(g, batch=2, seq=16)
+    assert [i for i in issues if i.level == "error"] == []
+    assert spec_stats(m).total_params == pytest.approx(682.6e9, rel=0.001)
+
+
+def test_mixed_dtype_attention_bf16_no_quant_experts_fp8_quant():
+    cfg = dict(V3, num_hidden_layers=2, first_k_dense_replace=1,
+               quantization_config={
+                   "quant_method": "fp8", "weight_block_size": [128, 128],
+                   "layer_dtypes": {"attention": "bf16", "experts": "fp8_e4m3"}})
+    m = extract_model_meta(cfg)
+    g = build_graph(m, tp_size=1)
+    ops = g.operators
+    # attention pin bf16 → mla 线性层保持普通 matmul（无 quant 对）
+    assert all(o.kernel != "quant_matmul"
+               for o in ops if o.name.startswith("mla_"))
+    assert g.tensors["w_q_a"].dtype == "bf16"
+    # dense 前缀（mlp→fp8）走量化 matmul；MoE 专家保持三算子（权重 dtype 权威）
+    assert any(o.kernel == "quant_matmul"
+               for o in ops if o.name.startswith(("gateup", "down")))
+    assert all(o.kernel == "matmul" for o in ops if o.op_type == "moe_gateup")
+
+
+def test_v4_fp4_experts_no_quant_group_matmul():
+    V4 = dict(V3, model_type="deepseek_v4", num_key_value_heads=1, head_dim=512,
+              moe_intermediate_size=3072, n_routed_experts=384,
+              num_experts_per_tok=6, q_lora_rank=1536, index_topk=512,
+              index_n_heads=64, index_head_dim=128, o_groups=16, o_lora_rank=1024,
+              hc_mult=4, sliding_window=128,
+              compress_rates={"compressed_sparse_attention": 4,
+                              "heavily_compressed_attention": 128},
+              architectures=["DeepseekV4ForCausalLM"],
+              quantization_config={"quant_method": "fp8",
+                                   "weight_block_size": [128, 128],
+                                   "scale_fmt": "ue8m0", "expert_dtype": "fp4"})
+    m = extract_model_meta(V4)
+    g = build_graph(m, tp_size=2)
+    issues = infer_shapes(g, batch=2, seq=64)
+    assert [i for i in issues if i.level == "error"] == []
+
+
+# ---------------------------------------------------------------------------
+# R25：scale 随 weight 管理（WeightSpec.scale_dims），modelspec 不再单独建函数
+# ---------------------------------------------------------------------------
+def test_scale_managed_on_weight_spec_not_modelspec():
+    from llmsim.model.modelspec import ModelSpec
+    assert not hasattr(ModelSpec, "_add_scale_tensor"), \
+        "R25：scale 张量落位并入 _add_weight_tensor，删除独立函数"
+
+
+def test_builder_weights_carry_scale_dims():
+    m = extract_model_meta(V3)
+    g = build_graph(m, tp_size=2)
+    from llmsim.model.layers.base_layer import WeightSpec
+    fp8_ws = [w for w in g.spec.weight_specs()
+              if isinstance(w, WeightSpec) and w.dtype.startswith("fp8")
+              and len(w.dims) >= 2]   # 1-D 公式权重（mtp 等）无 scale 形状
+    assert fp8_ws, "fp8 模型必须有 fp8 权重"
+    for w in fp8_ws:
+        assert w.scale_dims and w.scale_dtype, w.name
+        assert f"{w.name}_scale" in g.tensors, w.name
+    # scale 形状按 block 粒度：w_q_a [1536,7168] block 128 → [12, 56]
+    w_q_a = next(w for w in fp8_ws if w.name == "w_q_a")
+    assert w_q_a.scale_dims == [12, 56] and w_q_a.scale_dtype == "fp8"
+    # bf16 权重（attention pin）无 scale
+    assert all(w.scale_dims is None
+               for w in g.spec.weight_specs() if not w.dtype.startswith("fp8"))

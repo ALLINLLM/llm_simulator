@@ -19,3 +19,16 @@
 18、清理项目中的冗余代码，和完善相关的项目结构，完善成一个干净的项目；
 19、参考当前的实现的GenericProfile和qwen2.5_7B模型扩展支持实现deepseek V3 V3.2和v4和v4.1 和GLM5.2模型, 全部按照最优设计实现完成，不用咨询用户；
 
+20、修复fp8量化方式，如果带fp8量化的话，在linearlayer的op_spec方法中插入一个quantop（输入是x_input, 输出是x_quant）在quantmatmulop(输入是x_quant, x_scale, weight_quant, weight_scale)前面,同时MixtureOfExpertsLayer也进行相关修正支持fp8量化；
+21、增加一个强约束规则weight必须挂在在layerspec类下，并且必须带有计算算子operator操作，不能使用_WeightsOnlyLayer；
+22、deepseek v32中测试部分算子和tensor的连线是两根重复的修复；
+23、按照当前的deepseek v4和v3.2的实现修正deepseek v4.1 和GLM5.2模型；
+24、修复并行策略tp， pp, sp, cp(pcp,dcp), ep，dp并行方式，嵌入到layer中再到算子
+
+25、把权重的量化scale统一放到layerspec层中，随着weight一起管理；删除modelspec中add_scale_tensor函数
+26、MixtureOfExpertsLayer中把shared expert和router experts融合到一起，包括权重部分
+27、MixtureOfExpertsLayer中# topkop
+        topk_ids = f"{self.name}_moe_topk_ids"
+        topk_weights = f"{self.name}_moe_topk_weights"
+        topk = create_operator(f"{self.name}_moe_topk", "topk",
+                                         [self.inputs[1]], [topk_weights, topk_ids], attrs)内容，先对专家选择；

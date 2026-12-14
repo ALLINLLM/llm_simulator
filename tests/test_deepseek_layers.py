@@ -47,9 +47,9 @@ def test_v3_folded_spec_structure():
     assert [(d.layer_type, d.num_layers) for d in dls] == \
         [("mla_dense", 3), ("mla_moe", 58), ("mtp", 1)]
     types = {o.op_type for o in g.operators}
-    assert {"mla_q_a", "mla_q_b", "mla_kv_a", "mla_kv_b", "attn_mla",
-            "moe_router", "moe_gateup", "moe_down"}.issubset(types)
-    assert "qkv_proj" not in types
+    assert {"mla_q_a", "mla_q_b", "mla_kv_a", "attn_mla",
+            "moe_router", "moe_gateup", "moe_down", "bmm"}.issubset(types)
+    assert "qkv_proj" not in types and "mla_kv_b" not in types
     issues = infer_shapes(g, batch=2, seq=16)
     assert [i for i in issues if i.level == "error"] == []
 
@@ -96,8 +96,7 @@ def test_v32_indexer_component():
     idx = by["indexer"]
     m = extract_model_meta(V32)
     each = (m.q_lora_rank * m.index_n_heads * m.index_head_dim
-            + m.hidden_size * m.index_n_heads
-            + 2 * m.hidden_size * m.index_head_dim + 5 * m.index_head_dim)
+            + (m.index_n_heads + m.index_head_dim) * m.hidden_size)
     assert idx.params == each * 61
     assert idx.params > 0
 
@@ -107,13 +106,15 @@ def test_v4_has_no_router_component():
     assert "router" not in {c.name for c in ws.components}
 
 
-def test_mla_kv_b_two_outputs_per_card():
+def test_mla_absorb_kv_path():
+    """MLA 吸收态结构：kv_b 上投影被 absorb_k/absorb_v bmm 取代（参数逐项
+    对齐旧 5 矩阵公式：nh*kl*qn + nh*vd*kl ≡ kl*nh*(qn+vd)）。"""
     m = extract_model_meta(V3)
     g = build_graph(m, tp_size=2)
-    op = next(o for o in g.operators if o.op_type == "mla_kv_b")
-    assert len(op.outputs) == 2
+    # fp8 下 absorb 层为 [quant, quant_matmul] 对；折叠 = mla_dense + mla_moe
+    # 两个 spec 各含 absorb_k/absorb_v（同名折叠）→ 4 个 quant_matmul
+    absorbs = [o for o in g.operators if o.op_type == "bmm" and o.kernel == "quant_matmul"]
+    assert {o.name.split("_quant")[0] for o in absorbs} == {"absorb_k", "absorb_v"}
+    assert len(absorbs) == 4
     issues = infer_shapes(g, batch=2, seq=16)
     assert [i for i in issues if i.level == "error"] == []
-    nh, qn, vd = m.num_attention_heads, m.qk_nope_head_dim, m.v_head_dim
-    assert g.tensors[op.outputs[0]].shape == [2, nh, 16, qn]
-    assert g.tensors[op.outputs[1]].shape == [2, nh, 16, vd]

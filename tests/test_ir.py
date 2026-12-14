@@ -35,7 +35,7 @@ def test_operator_spec_rename():
     # graph.Operator 是以 ops_dtype 分类的 ABC（Task 2/3）的旧别名，已删除；
     # 具体实例经 create_operator 工厂创建，attrs["op_type"] 保留细粒度布局。
     op = create_operator("x", "attention", ["q"], ["c"], attrs={"op_type": "attn"})
-    assert op.name == "x" and op.op_type == "attn"
+    assert op.name == "x_attention" and op.op_type == "attn"
     assert isinstance(op, OperatorSpec)
     op2 = create_operator("y", "activation", ["a"], ["b"],
                           attrs={"op_type": "linear"})

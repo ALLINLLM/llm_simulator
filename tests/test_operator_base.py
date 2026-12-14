@@ -37,11 +37,13 @@ def test_default_memory_is_read_write_traffic():
         == 2 * 64 * 128 * 2.0 * 2
 
 
-def test_matmul_memory_includes_weight_traffic():
+def test_matmul_memory_reads_inputs_and_outputs_only():
+    """matmul 访存 = 读入 + 写出；权重作为输入张量按 dtype 计入（不再叠加
+    attrs 权重流量，避免双计）。"""
     o = create_operator("m", "matmul", ["a"], ["b"],
                         attrs={"weight_dims": [128, 64], "weight_dtype": "fp8"})
     assert o.infer_memory([[2, 64, 128]], ["bf16"], [[2, 64, 64]], ["bf16"]) \
-        == 2 * 64 * 128 * 2.0 + 2 * 64 * 64 * 2.0 + 128 * 64 * 1.0
+        == 2 * 64 * 128 * 2.0 + 2 * 64 * 64 * 2.0
 
 
 def test_abstract_methods_raise_on_base():

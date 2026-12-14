@@ -183,14 +183,15 @@ profile 依据 `model_type` 自动路由（`model/models/`），语义层装配�
 
 | ops_dtype | 实现类 | 默认 dtype | 典型 op_type |
 | --- | --- | --- | --- |
-| `matmul` | `MatmulOperator` | bf16 | qkv_proj / o_proj / gateup_proj / lm_head |
-| `bmm` | `BmmOperator` | bf16 | 双张量 batched 乘法 |
-| `attention` | `AttentionOp` | bf16 | fused_attn / attn_mla / sparse_attn（window/ratio/topk 有效上下文） |
-| `moe` | `MoEOp` | fp8 | moe_router / moe_gateup / moe_down（激活 top-k 计算） |
+| `matmul` | `MatmulOperator` / `QuantMatmulOperator` | bf16 | qkv_proj / o_proj / gateup_proj / lm_head / moe_gateup / moe_down |
+| `bmm` | `BmmOperator` | bf16 | 双张量 batched 乘法（MLA absorb 等） |
+| `attention` | `AttentionOp` | bf16 | fused_attn / attn_mla / sparse_attn（window/ratio/topk 有效上下文 infer-in-class） |
+| `moe` | `MoEOp` | fp8 | hash_moe_router 等稀疏路由 |
 | `norm` | `NormOp` | bf16 | rmsnorm 等 |
 | `activation` | `ActivationOp` | bf16 | rope / silu_mul 等 |
-| `io` | `IoOp` | bf16 | embedding / indexer / compressor / hc 等 |
+| `io` | `IoOp` | bf16 | embedding / indexer / compressor / csum / hc 等 |
 | `rope` | `RopeOp` | bf16 | 旋转位置编码 |
+| `quant` | `QuantOp` | fp8 | act_quant：x → (x_quant, x_scale)（fp8 在线量化） |
 
 统一由工厂构造，`OperatorSpec` 三件套 `infer_shapes / infer_flops / infer_memory`
 （infershape 驱动器、`compute_flops_graph`、`memory_traffic_graph` 均逐算子调用）：
@@ -234,6 +235,16 @@ rule 函数）。
 - **评估从权重取数（需求 17）**：`compute_flops_graph` / `memory_traffic_graph`
   逐算子按 `weight_dims × weight_dtype` 取数；FLOPs 统一 ×2；decode 注意力用
   平均 `kv_len = kv_base + output_tokens // 2`。
+- **权重强约束（R21）**：weight 必须挂在 `LayerSpec` 上且被计算算子消费
+  （算子 inputs 引用权重名）；禁止只承载权重不出算子的层
+  （`_WeightsOnlyLayer` 已删除）。MoE shared expert、MTP、V4
+  indexer/mhc/compressor 权重均由真实计算层承载。
+- **FP8 在线量化（R20）**：fp8/int8 权重的 `LinearLayer.op_specs` 输出
+  `[QuantOp(x → x_quant, x_scale), QuantMatmulOp(x_quant, x_scale,
+  weight_quant, weight_scale)]`；块量化权重附 `{weight}_scale` 静态张量
+  （按 weight_block_size 粒度）；quant 输出张量 dtype 由 `link_tensors` 落位
+  （x_quant=fp8、x_scale=fp32）。MoE 专家保持 gateup/silu/down 三算子，显式
+  `act_quant` 时同样插 quant 对。
 - **算子访存量（R19）**：`infer_memory` 默认 = 读入 + 写出 +（若有）权重的字节；
   `memory_traffic_graph(g)` 累计为 traffic。激活驻留 `activation_gb` 仍走
   chunked 估算，不被访存量替换。

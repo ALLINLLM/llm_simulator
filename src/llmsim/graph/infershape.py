@@ -194,4 +194,20 @@ def run_validation(g: Graph) -> list[ValidationIssue]:
             if t is not None and not t.shape:
                 issues.append(ValidationIssue("warn", op.name,
                               f"output '{out_name}' unresolved"))
+        # 形状一致性（强校验）：已落位 shape 与算子重算 shape 不符 → error
+        try:
+            in_shapes = [_tensor_shape(g, n, 1, 1) for n in op.inputs]
+        except RuntimeError:
+            continue
+        try:
+            out_shapes = op.infer_shapes(in_shapes)
+        except Exception:  # noqa: BLE001 — shape 错误由 infer_shapes 主流程报
+            continue
+        for name, shp in zip(op.outputs, out_shapes):
+            if shp is None:
+                continue
+            t = g.tensors.get(name)
+            if t is not None and t.shape and [int(d) for d in t.shape] != [int(d) for d in shp]:
+                issues.append(ValidationIssue("error", op.name,
+                              f"output '{name}' shape {t.shape} != inferred {shp}"))
     return issues

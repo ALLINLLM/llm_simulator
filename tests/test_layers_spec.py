@@ -14,7 +14,7 @@ from llmsim.model.operators import _ops_dtype_for
      ["embedding"], ["io"], ["embedding"]),
     (ParallelLmLayer("lm_head", ["y"], ["l"],
                      weight=WeightSpec("w", [100, 8])),
-     ["lm_head"], ["matmul"], ["lm_head"]),
+     ["index_array", "lm_head"], ["io", "matmul"], ["index_array", "lm_head"]),
     (NormLayer("norm", ["x"], ["y"], hidden=8),
      ["rmsnorm"], ["norm"], ["rmsnorm"]),
     (RopeLayer("rotary", ["q"], ["r"], head_dim=8),
@@ -25,8 +25,9 @@ from llmsim.model.operators import _ops_dtype_for
     (MixtureOfExpertsLayer("moe", ["x", "rout"], ["y"], num_experts=8,
                            num_experts_per_tok=2, intermediate=64, hidden_size=8,
                            weight=WeightSpec("w", [64 * 8, 8])),
-     ["matmul", "silu_mul", "matmul"], ["matmul", "activation", "matmul"],
-     ["moe_gateup", "silu_mul", "moe_down"]),
+     ["topk", "matmul", "silu_mul", "matmul"],
+     ["io", "matmul", "activation", "matmul"],
+     ["topk", "moe_gateup", "silu_mul", "moe_down"]),
 ])
 def test_layer_maps_to_ops_dtype(layer, kernels, maps_to, op_types):
     ops = layer.op_specs()
@@ -65,9 +66,12 @@ def test_lm_head_maps_to_parallel_lm():
     lm = ParallelLmLayer(name="lm_head", inputs=["y_n"], outputs=["logits"],
                          weight=WeightSpec(name="w_lm", dims=[32000, 128]),
                          parallel=ParallelSpec(mode="column", out_per_card=16000))
-    (o,) = lm.op_specs()
+    idx, o = lm.op_specs()
+    assert idx.op_type == "index_array" and idx.inputs == ["y_n"]
+    assert idx.outputs == ["y_n_index_array"]
     assert o.op_type == "lm_head" and o.attrs["out_dim_per_card"] == 16000
     assert o.attrs["tp"] == "column"
+    assert o.inputs == ["y_n_index_array", "w_lm"]
 
 def test_norm_and_rope_layers():
     norm = NormLayer(name="norm_pre", inputs=["x"], outputs=["x_pre"], hidden=128)
@@ -92,8 +96,8 @@ def test_moe_layer_three_ops():
         weight=WeightSpec(name="w_experts", dims=[256 * 8, 128]),
         parallel=ParallelSpec(mode="experts", out_per_card=8),
         fused=True).op_specs()
-    assert [o.op_type for o in ops] == ["moe_gateup", "silu_mul", "moe_down"]
-    assert ops[0].attrs["tp"] == "experts"
+    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul", "moe_down"]
+    assert ops[1].attrs["tp"] == "experts"
 
 def test_moe_layer_hidden_out_and_experts_per_card():
     ops = MixtureOfExpertsLayer(
@@ -102,13 +106,13 @@ def test_moe_layer_hidden_out_and_experts_per_card():
         weight=WeightSpec(name="w", dims=[256 * 8, 128]),
         parallel=ParallelSpec(mode="experts", out_per_card=4),
         fused=True).op_specs()
-    gateup, _act, down = ops
+    _tk, gateup, _act, down = ops
     assert gateup.attrs["hidden_out"] == 2 * 256       # 2*intermediate（gateup 输出宽）
     assert gateup.attrs["num_experts_per_card"] == 4
     assert down.attrs["num_experts_per_card"] == 4
 
 def test_moe_layer_default_experts_per_card_without_parallel():
-    gateup, _act, down = MixtureOfExpertsLayer(
+    _tk, gateup, _act, down = MixtureOfExpertsLayer(
         name="moe", inputs=["x", "routing"], outputs=["y"],
         num_experts=256, intermediate=2048, hidden_size=7168,
         weight=WeightSpec(name="w", dims=[2048 * 256, 7168]),
@@ -124,7 +128,7 @@ def test_decode_layer_and_model_assembly():
                        weight=WeightSpec(name="w", dims=[240, 128]),
                        parallel=ParallelSpec(mode="column", out_per_card=240)))
     dl.add(NormLayer(name="l0_norm", inputs=["y"], outputs=["y2"], hidden=128))
-    assert [o.name for o in dl.operators] == ["l0_qkv", "l0_norm"]
+    assert [o.name for o in dl.operators] == ["l0_qkv_matmul", "l0_norm_norm"]
 
     ms = ModelSpec(id="t", architecture="T")
     ms.add_embed(VocabEmbeddingLayer("embed", ["in"], ["e"],
@@ -133,4 +137,6 @@ def test_decode_layer_and_model_assembly():
     ms.add_lm_head(ParallelLmLayer("lm_head", ["y2"], ["logits"],
                                    weight=WeightSpec("w", [100, 8])))
     names = [o.name for o in ms.operators]
-    assert names == ["embed", "l0_qkv", "l0_norm", "lm_head"]
+    # OperatorSpec.name = name + "_" + kernel（io/matmul/norm 归类后缀）
+    assert names == ["embed_io", "l0_qkv_matmul", "l0_norm_norm",
+                     "lm_head_index_array_io", "lm_head_matmul"]

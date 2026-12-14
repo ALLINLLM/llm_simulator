@@ -11,6 +11,8 @@ from .base_operator import (
 
 from .common_operator import (
     NormOp,
+    MoEOp,
+    QuantOp,
     ActivationOp,
     RotaryEmbeddingOp,
     IoOp
@@ -19,6 +21,8 @@ from .common_operator import (
 from .matrix_operator import (
     BmmOperator,
     MatmulOperator,
+    QuantMatmulOperator,
+    QuantGroupMatmulOperator,
     AttentionOp,
 )
 

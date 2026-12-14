@@ -22,31 +22,44 @@ def test_weights_are_w13_w2_with_seed_dtype():
     assert w[0].dims == [8, 32, 128] and w[1].dims == [8, 64, 32]
 
 
-def test_active_params_topk_share_and_shared_full():
+def test_active_params_topk_share_fused():
+    """R26：shared 与 routed 融合——w13/w2 dims[0]=E+S，active=(topk+shared) 份额。"""
     lay = layer(shared_experts=1)
-    w13, w2, s13, s2 = lay.weight
-    assert w13.active_params == 2 * 32 * 128 and w2.active_params == 2 * 64 * 32
-    assert s13.active_params == s13.flat_params   # shared 恒激活
+    w13, w2 = lay.weight
+    assert w13.dims == [9, 32, 128] and w2.dims == [9, 64, 32]
+    assert w13.active_params == (2 + 1) * 32 * 128
+    assert w2.active_params == (2 + 1) * 64 * 32
     assert all(x.kind == "routed_experts" for x in lay.weight)
 
 
-def test_shared_experts_dims_not_double_counted():
+def test_shared_experts_fused_not_double_counted():
     lay = layer(shared_experts=2)
-    shared = lay.weight[2:]
-    assert [s.name for s in shared] == [
-        "moe.shared0.w13.weight", "moe.shared0.w2.weight",
-        "moe.shared1.w13.weight", "moe.shared1.w2.weight",
-    ]
-    assert all(s.dims[0] == 1 for s in shared)
-    assert sum(s.flat_params for s in shared) == 2 * (32 * 128 + 64 * 32)
+    w13, w2 = lay.weight
+    assert w13.dims[0] == 10 and w2.dims[0] == 10
+    assert w13.active_params == (2 + 2) * 32 * 128
+    assert w13.flat_params == 10 * 32 * 128
 
 
-def test_op_specs_uses_per_weight_dtype_and_out_dims():
+def test_op_specs_selects_experts_first():
+    """R27：先对专家选择（topk），再走 gateup/silu/down。"""
     ops = layer().op_specs()
-    assert [o.op_type for o in ops] == ["moe_gateup", "silu_mul", "moe_down"]
-    g, _act, d = ops
+    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul", "moe_down"]
+    tk, g, _act, d = ops
+    assert tk.inputs == ["routing"]
+    assert tk.outputs == ["moe_moe_topk_weights", "moe_moe_topk_ids"]
+    assert g.inputs == ["x", "moe.w13.weight"]
+    assert d.outputs == ["y"]
     assert g.attrs["weight_dtype"] == "fp8" and d.attrs["weight_dtype"] == "fp8"
     assert g.attrs["topk"] == 2 and d.attrs["topk"] == 2
+
+
+def test_scale_bound_on_weights_with_quant():
+    """R25：scale 随 weight 管理（WeightSpec.scale_dims），由层绑定。"""
+    from llmsim.comm.quant import QuantSpec
+    lay = layer(quant=QuantSpec(method="fp8", block=(128, 128), scale_bytes=1.0))
+    w13, w2 = lay.weight
+    assert w13.scale_dims == [8, 1, 1] and w13.scale_dtype == "fp8"
+    assert w2.scale_dims == [8, 1, 1]
 
 
 def test_matmul_topk_flops():
