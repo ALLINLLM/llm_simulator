@@ -114,7 +114,7 @@ def test_mla_absorb_kv_path():
     # fp8 下 absorb 层为 [quant, quant_matmul] 对；折叠 = mla_dense + mla_moe
     # 两个 spec 各含 absorb_k/absorb_v（同名折叠）→ 4 个 quant_matmul
     absorbs = [o for o in g.operators if o.op_type == "bmm" and o.kernel == "quant_matmul"]
-    assert {o.name for o in absorbs} == {"absorb_k", "absorb_v"}
+    assert {o.name.split("_quant")[0] for o in absorbs} == {"absorb_k", "absorb_v"}
     assert len(absorbs) == 4
     issues = infer_shapes(g, batch=2, seq=16)
     assert [i for i in issues if i.level == "error"] == []

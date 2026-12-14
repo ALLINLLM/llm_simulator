@@ -275,7 +275,7 @@ def _v32_indexer_layer(meta, suffix, t, in_pre):
                         op_type="matmul",
                         weight=_w(meta, f"indexer_qr.weight{suffix}", [ni*ci, ql], "indexer"),
                         parallel=ParallelSpec(), attrs_extra={}),
-            LinearLayer(f"indexer_hidden_state{suffix}", [in_pre[1]], [t("indexer_hidden_state")],
+            LinearLayer(f"indexer_hidden_state_{suffix}", [in_pre[1]], [t("indexer_hidden_state")],
                                     op_type="matmul",
                                     weight=_w(meta, f"indexer_hinden_state.weight{suffix}", [ni+ci, h], "indexer"),
                                     parallel=ParallelSpec(), attrs_extra={}),

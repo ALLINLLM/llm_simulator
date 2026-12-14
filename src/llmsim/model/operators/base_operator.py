@@ -20,8 +20,9 @@ class OperatorSpec(ABC):
     def __init__(self, name: str, ops_dtype: str, inputs: list[str] | None = None,
                  outputs: list[str] | None = None, attrs: dict[str, Any] | None = None,
                  layer: str | None = None, certainty: str = "template"):
-        # 算子名 = 传入名（不再拼 kernel 后缀）；细粒度布局经 attrs["op_type"]。
-        self.name = name
+        # 算子名 = name + "_" + kernel（kernel 即归类实现类；
+        # 更细粒度布局经 attrs["op_type"] 保留）
+        self.name = f"{name}_{self.kernel}"
         self.ops_dtype = ops_dtype
         self.inputs = list(inputs or [])
         self.outputs = list(outputs or [])

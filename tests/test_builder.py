@@ -33,7 +33,8 @@ def test_compact_dense_structure():
     assert "residual_add" not in types           # 残差经 norm_post 双输出承载
     layer0 = [o for o in g.operators if o.layer == "layer0"]
     assert layer0 and layer0[0].attrs.get("num_layers") == 2
-    assert "norm_pre" in names and "layer0_qkv" in names and "layer0_down" in names
+    assert ("norm_pre_norm" in names and "layer0_qkv_matmul" in names
+            and "layer0_down_matmul" in names)
     qkv = next(o for o in g.spec.operators if o.op_type == "qkv_proj")
     assert qkv.attrs["tp"] == "column"
     assert qkv.attrs["num_heads_per_card"] == 8 and qkv.attrs["num_kv_heads_per_card"] == 8
@@ -79,16 +80,16 @@ def test_expand_head_after_layers():
 def test_expand_serial_tensors():
     g = build_graph(dense_meta(), tp_size=1, expand=True)
     by_name = {o.name: o for o in g.operators}
-    assert by_name["norm_pre0"].outputs == ["x_pre_l0"]
+    assert by_name["norm_pre0_norm"].outputs == ["x_pre_l0"]
     # li>0 的 norm_pre 双输入：mlp 尾流 + 上层 norm_post 携带的 attn 残差
-    assert by_name["norm_pre1"].inputs[:2] == ["y_mlp_l0", "y_attn_residual_l0"]
-    assert by_name["norm_pre1"].outputs == ["x_pre_l1", "x_pre_residual_l1"]
-    assert by_name["layer0_qkv"].inputs[0] == "x_pre_l0"
-    assert by_name["layer1_qkv"].inputs[0] == "x_pre_l1"
-    assert by_name["layer0_norm_post"].outputs == ["x_post_l0", "y_attn_residual_l0"]
-    assert by_name["layer1_norm_post"].outputs == ["x_post_l1", "y_attn_residual_l1"]
-    assert by_name["layer0_down"].outputs == ["y_mlp_l0"]
-    assert by_name["layer1_down"].outputs == ["y_mlp_l1"]
+    assert by_name["norm_pre1_norm"].inputs[:2] == ["y_mlp_l0", "y_attn_residual_l0"]
+    assert by_name["norm_pre1_norm"].outputs == ["x_pre_l1", "x_pre_residual_l1"]
+    assert by_name["layer0_qkv_matmul"].inputs[0] == "x_pre_l0"
+    assert by_name["layer1_qkv_matmul"].inputs[0] == "x_pre_l1"
+    assert by_name["layer0_norm_post_norm"].outputs == ["x_post_l0", "y_attn_residual_l0"]
+    assert by_name["layer1_norm_post_norm"].outputs == ["x_post_l1", "y_attn_residual_l1"]
+    assert by_name["layer0_down_matmul"].outputs == ["y_mlp_l0"]
+    assert by_name["layer1_down_matmul"].outputs == ["y_mlp_l1"]
     norm_final = next(o for o in g.operators
                       if o.op_type == "rmsnorm" and o.layer == "lm_head")
     assert norm_final.inputs[0] == "y_mlp_l1"
@@ -101,7 +102,7 @@ def test_moe_graph():
     g = build_graph(moe_meta())
     types = [o.op_type for o in g.operators]
     names = [o.name for o in g.operators]
-    assert "layer0_moe_router" in names          # router 是 matmul 语义子层
+    assert "layer0_moe_router_matmul" in names     # router 是 matmul 语义子层
     assert "moe_gateup" in types and "moe_down" in types
     assert "up_proj" not in types
     assert len([o for o in g.operators if o.op_type == "down_proj"]) == 0
@@ -114,7 +115,7 @@ def test_moe_order_router_gateup_down():
     g = build_graph(moe_meta(), expand=False)
     types = [o.op_type for o in g.operators]
     assert "down_proj" not in types
-    idx_router = next(i for i, o in enumerate(g.operators) if o.name == "layer0_moe_router")
+    idx_router = next(i for i, o in enumerate(g.operators) if o.name == "layer0_moe_router_matmul")
     idx_gateup = next(i for i, o in enumerate(g.operators) if o.op_type == "moe_gateup")
     idx_down = next(i for i, o in enumerate(g.operators) if o.op_type == "moe_down")
     assert idx_router < idx_gateup < idx_down

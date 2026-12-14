@@ -71,6 +71,7 @@ def test_v3_v4_folded_dot_has_no_duplicate_edges():
 def test_folded_dot_keeps_both_fold_groups_attrs():
     """去重只作用于连线/节点渲染；算子实例（含各折叠组 num_layers）保留。"""
     g = build_graph(extract_model_meta(V32), tp_size=2, expand=False)
-    mla = [o for o in g.operators if o.name == "mla_q_a"]
+    mla = [o for o in g.operators
+          if o.name.startswith("mla_q_a") and o.kernel == "quant_matmul"]
     assert sorted(o.attrs.get("num_layers") for o in mla) == [3, 58] or \
         sorted(o.attrs.get("num_layers") for o in mla) == [1, 3]

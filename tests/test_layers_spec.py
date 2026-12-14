@@ -127,7 +127,7 @@ def test_decode_layer_and_model_assembly():
                        weight=WeightSpec(name="w", dims=[240, 128]),
                        parallel=ParallelSpec(mode="column", out_per_card=240)))
     dl.add(NormLayer(name="l0_norm", inputs=["y"], outputs=["y2"], hidden=128))
-    assert [o.name for o in dl.operators] == ["l0_qkv", "l0_norm"]
+    assert [o.name for o in dl.operators] == ["l0_qkv_matmul", "l0_norm_norm"]
 
     ms = ModelSpec(id="t", architecture="T")
     ms.add_embed(VocabEmbeddingLayer("embed", ["in"], ["e"],
@@ -136,4 +136,6 @@ def test_decode_layer_and_model_assembly():
     ms.add_lm_head(ParallelLmLayer("lm_head", ["y2"], ["logits"],
                                    weight=WeightSpec("w", [100, 8])))
     names = [o.name for o in ms.operators]
-    assert names == ["embed", "l0_qkv", "l0_norm", "lm_head_index_array", "lm_head"]
+    # OperatorSpec.name = name + "_" + kernel（io/matmul/norm 归类后缀）
+    assert names == ["embed_io", "l0_qkv_matmul", "l0_norm_norm",
+                     "lm_head_index_array_io", "lm_head_matmul"]
