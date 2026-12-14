@@ -191,9 +191,15 @@ class ParallelLmLayer(LinearLayer):
             attrs["num_heads_per_card"] = self.parallel.num_heads_per_card
         if self.parallel.num_kv_heads_per_card is not None:
             attrs["num_kv_heads_per_card"] = self.parallel.num_kv_heads_per_card
+        # last-token gather：仅采样位置进入 lm_head（logits [b,1,vocab]）
+        index_array_op = create_operator(f"{self.name}_index_array", "index_array",
+                                         [self.inputs[0]],
+                                         [f"{self.inputs[0]}_index_array"],
+                                         {"axis": [1], "shapes": [1]})
         lm_head_op = create_operator(self.name, self.ops_dtype,
-                                     list(self.inputs), list(self.outputs), attrs)
-        return [lm_head_op]
+                                     [f"{self.inputs[0]}_index_array", *self.inputs[1:]],
+                                     list(self.outputs), attrs)
+        return [index_array_op, lm_head_op]
 
 
 class NormLayer(LayerSpec):

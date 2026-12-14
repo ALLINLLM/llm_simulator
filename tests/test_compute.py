@@ -136,7 +136,7 @@ def test_graph_flops_matches_hand_formula():
     o = 2 * s * h * (8 * 16)
     gu = 2 * s * h * (2 * 512)
     dd = 2 * s * 512 * h
-    lm = 2 * s * h * 1000
+    lm = 2 * 1 * h * 1000      # index_array last-token gather：仅 1 个采样位置
     attn = 2 * (4 * s * s * 8 * 16)
     expect = 2 * (qkv + o + gu + dd) + lm + attn
     assert fl == pytest.approx(expect, rel=0.02)

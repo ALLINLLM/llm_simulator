@@ -14,7 +14,7 @@ from llmsim.model.operators import _ops_dtype_for
      ["embedding"], ["io"], ["embedding"]),
     (ParallelLmLayer("lm_head", ["y"], ["l"],
                      weight=WeightSpec("w", [100, 8])),
-     ["lm_head"], ["matmul"], ["lm_head"]),
+     ["index_array", "lm_head"], ["io", "matmul"], ["index_array", "lm_head"]),
     (NormLayer("norm", ["x"], ["y"], hidden=8),
      ["rmsnorm"], ["norm"], ["rmsnorm"]),
     (RopeLayer("rotary", ["q"], ["r"], head_dim=8),
@@ -65,9 +65,12 @@ def test_lm_head_maps_to_parallel_lm():
     lm = ParallelLmLayer(name="lm_head", inputs=["y_n"], outputs=["logits"],
                          weight=WeightSpec(name="w_lm", dims=[32000, 128]),
                          parallel=ParallelSpec(mode="column", out_per_card=16000))
-    (o,) = lm.op_specs()
+    idx, o = lm.op_specs()
+    assert idx.op_type == "index_array" and idx.inputs == ["y_n"]
+    assert idx.outputs == ["y_n_index_array"]
     assert o.op_type == "lm_head" and o.attrs["out_dim_per_card"] == 16000
     assert o.attrs["tp"] == "column"
+    assert o.inputs == ["y_n_index_array", "w_lm"]
 
 def test_norm_and_rope_layers():
     norm = NormLayer(name="norm_pre", inputs=["x"], outputs=["x_pre"], hidden=128)
@@ -133,4 +136,4 @@ def test_decode_layer_and_model_assembly():
     ms.add_lm_head(ParallelLmLayer("lm_head", ["y2"], ["logits"],
                                    weight=WeightSpec("w", [100, 8])))
     names = [o.name for o in ms.operators]
-    assert names == ["embed", "l0_qkv", "l0_norm", "lm_head"]
+    assert names == ["embed", "l0_qkv", "l0_norm", "lm_head_index_array", "lm_head"]
