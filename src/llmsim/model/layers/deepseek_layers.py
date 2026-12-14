@@ -34,6 +34,7 @@ def _wdt(meta, kind: str) -> str:
 def _w(meta, name: str, dims, kind: str) -> WeightSpec:
     w = WeightSpec(name=name, dims=list(dims), kind=kind)
     w.dtype = resolve_component_dtype(meta, kind, _wdt(meta, kind))
+    w.bind_scale(meta.quant)   # R25：scale 随 weight 管理
     return w
 
 
@@ -41,6 +42,7 @@ def _wformula(meta, name: str, params: int, kind: str) -> WeightSpec:
     """公式权重：单维 [params] 承载（无自然张量形状的组件项）。"""
     w = WeightSpec(name=name, dims=[params], kind=kind)
     w.dtype = resolve_component_dtype(meta, kind, _wdt(meta, kind))
+    w.bind_scale(meta.quant)
     return w
 
 
@@ -369,7 +371,7 @@ def _mla_moe_decode_layer(meta, tp_size, li, expand, inp=None):
                               weight=_w(meta, f"w_moe{suffix}", [1], "routed_experts"),
                               parallel=ParallelSpec(mode="experts",
                                                     out_per_card=ex // tp_size),
-                              fused=True),
+                              fused=True, quant=meta.quant),
     ]
     dl = DecodeLayerSpec(name=f"layer{li}" if expand else "layer0_moe", depth=li,
                          layer_type="mla_moe", num_layers=1)
@@ -609,20 +611,11 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
                                     wkind="mla"),
     ]
     
-    
-    if mlp_type == "hash_moe":
-        # V4 hash_moe 路由由 token id 直接散列：无权重（对齐旧 V4 count 无 router 项）
-        moe_router = _KernelLayer(
-            f"moe_router{suffix}", "hash_moe_router",
-            ["input_ids"], [t("routing")], attrs={"num_experts": ex})
-    else:
-        # V4 路由免权重（对齐旧 V4 count：无 router 组件；R21 不引入无算子权重）
-        moe_router = _KernelLayer(f"moe_router{suffix}", "hash_moe_router",
-                                  [t("y_hc")], [t("routing")],
-                                  attrs={"num_experts": ex,
-                                         "num_experts_per_tok": topk})
     moe_layer = [
-        moe_router,
+        LinearLayer(f"moe_router{suffix}", [t("y_hc")], [t("routing")],
+                            op_type="moe_router",
+                            weight=_w(meta, f"router{suffix}", [ex, h], "router"),
+                            attrs_extra={"num_experts": ex, "num_experts_per_tok": topk}),
         MixtureOfExpertsLayer(f"moe_experts{suffix}", [t("y_hc"), t("routing")],
                               [t("y_mlp")],
                               num_experts=ex,
@@ -632,7 +625,7 @@ def _v4_layer(meta, tp_size, li, expand, lt, mlp_type, inp_stream) -> DecodeLaye
                               weight=_w(meta, f"w_moe{suffix}", [1], "routed_experts"),
                               parallel=ParallelSpec(mode="experts",
                                                     out_per_card=ex // tp_size),
-                              fused=True)
+                              fused=True, quant=meta.quant, mlp_type=mlp_type, vocab_size=meta.vocab_size)
     ]
     post_moe_mhc = [
         _KernelLayer(f"post_mlp_mhc_post{suffix}", "mhc_post", [t("y_mlp"), t("post_residual_mhc"), t("post_x_mhc_post_min"), t("post_x_mhc_comb_min")], [t("mlp_post_residual_mhc")],
@@ -681,12 +674,12 @@ def _add_v3_layers(ms, meta, tp_size, expand, inp_pre=["x_embed", "x_pos"]) -> s
         return tail[:-1]
     
     if n_dense:
-        dl, layer_outputs = build_dense(meta, tp_size, 0, False, inp=tail)
+        dl, layer_outputs = build_dense(meta, tp_size, 0, True, inp=tail)
         dl.num_layers = n_dense
         ms.add_decode_layer(dl)
         tail = layer_outputs + [inp_pre[-1]]
     if L - n_dense:
-        dl, layer_outputs = build_moe(meta, tp_size, 0, False, inp=tail)
+        dl, layer_outputs = build_moe(meta, tp_size, 1, True, inp=tail)
         dl.num_layers = L - n_dense
         ms.add_decode_layer(dl)
         tail = layer_outputs + [inp_pre[-1]]

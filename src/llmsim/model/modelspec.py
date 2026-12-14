@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from .operators import OperatorSpec
-from ..comm.quant import DTYPE_BYTES, _BLOCKED_DTYPES
+from ..comm.quant import DTYPE_BYTES
 from .layers.base_layer import (
     DecodeLayerSpec,
-    LinearLayer, MixtureOfExpertsLayer, NormLayer, ParallelLmLayer,
+    NormLayer, ParallelLmLayer,
     VocabEmbeddingLayer, LayerSpec, WeightSpec,
 )
 from ..graph.ir import TensorSpec
@@ -81,8 +80,10 @@ class ModelSpec:
             if w is not None:
                 yield l, w, 1
                 
-    def _add_weight_tensor(self, weight: WeightSpec, dtype:str):
-        """把layer weight bias进行张量初始"""
+    def _add_weight_tensor(self, weight: WeightSpec, dtype: str):
+        """weight 落位为静态张量；块量化权重的 scale 随 weight 一起落位
+        （R25：scale 形状/dtype 由 WeightSpec.scale_dims/scale_dtype 承载，
+        层构造时经 bind_scale 绑定）。"""
         self.tensors.setdefault(weight.name,
             TensorSpec(
                 name=weight.name,
@@ -91,24 +92,14 @@ class ModelSpec:
                 static=True
             )
         )
-
-    def _add_scale_tensor(self, weight: WeightSpec, dtype: str, q) -> None:
-        """块量化权重的 scale 张量（quant matmul 的 weight_scale 输入）。
-
-        形状按 block 粒度：[*dims[:-2], ceil(d[-2]/b0), ceil(d[-1]/b1)]；
-        dtype 由 scale_fmt 决定（ue8m0 → fp8 1B，否则 fp32）。"""
-        if not q.block or dtype not in _BLOCKED_DTYPES or len(weight.dims) < 2:
-            return
-        b0, b1 = q.block
-        shape = [*weight.dims[:-2],
-                 math.ceil(weight.dims[-2] / b0), math.ceil(weight.dims[-1] / b1)]
-        name = f"{weight.name}_scale"
-        self.tensors.setdefault(name, TensorSpec(
-            name=name,
-            dtype="fp8" if q.scale_bytes == 1.0 else "fp32",
-            shape=[int(d) for d in shape],
-            static=True,
-        ))
+        if weight.scale_dims:
+            name = f"{weight.name}_scale"
+            self.tensors.setdefault(name, TensorSpec(
+                name=name,
+                dtype=weight.scale_dtype or "fp32",
+                shape=[int(d) for d in weight.scale_dims],
+                static=True,
+            ))
 
     def weight_specs(self):
         """去重展开的全部 WeightSpec（折叠复制经 num_layers 在统计中体现）。
@@ -155,16 +146,10 @@ class ModelSpec:
         kind_seeds = {**norm_seeds, **kind_seeds}
 
         for layer, sw, times, is_norm in entries:
-            # 量化 matmul 层（LinearLayer/MoE，lm_head 走独立 op 路径除外）
-            # 的 fp8/块量化权重附 scale 张量，供 quant_matmul 引用
-            quant_capable = (isinstance(layer, (LinearLayer, MixtureOfExpertsLayer))
-                             and not isinstance(layer, ParallelLmLayer))
             kind = sw.kind or f"{layer.kernel}.{sw.name.split('.')[-1]}"
             if sw.buffer:
                 # buffer 表（rope 等）不计入统计，但落 tensor 供 infershape 取 shape
                 self._add_weight_tensor(sw, sw.dtype)
-                if quant_capable:
-                    self._add_scale_tensor(sw, sw.dtype, q)
                 continue
             params = sw.flat_params * times
             active = (sw.active_params if sw.active_params is not None
@@ -175,8 +160,6 @@ class ModelSpec:
             dtypes[kind] = dt
             by_name[sw.name] = dt
             self._add_weight_tensor(sw, dt)
-            if quant_capable:
-                self._add_scale_tensor(sw, dt, q)
         comps = []
         for kind, params in sorted(per_kind.items()):
             dt = dtypes[kind]

@@ -31,7 +31,11 @@ class MoEOp(OperatorSpec):
     kernel: str = "moe"
 
     def infer_shapes(self, in_shapes):
-        return [list(in_shapes[0])]
+        topk = self.attrs.get("topk", -1)
+        assert len(in_shapes) == 2, f"MoEOp ops only support in_shapes two tensor!"
+        results = copy.deepcopy(in_shapes[0])
+        results[-1] = results[-1] if topk==-1 else topk
+        return [results, results] # value, idx
 
     def infer_flops(self, in_shapes, ctx=None):
         return 0
@@ -46,7 +50,8 @@ class QuantOp(OperatorSpec):
 
     def infer_shapes(self, in_shapes):
         a = list(in_shapes[0])
-        return [list(a), [*a[:-1], 1]]
+        group_wise = self.attrs.get("group_wise",1)
+        return [list(a), [*a[:-1], a[-1]//group_wise]]
 
     def infer_flops(self, in_shapes, ctx=None):
         return 0

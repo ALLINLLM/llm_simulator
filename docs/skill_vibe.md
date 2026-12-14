@@ -24,3 +24,11 @@
 22、deepseek v32中测试部分算子和tensor的连线是两根重复的修复；
 23、按照当前的deepseek v4和v3.2的实现修正deepseek v4.1 和GLM5.2模型；
 24、修复并行策略tp， pp, sp, cp(pcp,dcp), ep，dp并行方式，嵌入到layer中再到算子
+
+25、把权重的量化scale统一放到layerspec层中，随着weight一起管理；删除modelspec中add_scale_tensor函数
+26、MixtureOfExpertsLayer中把shared expert和router experts融合到一起，包括权重部分
+27、MixtureOfExpertsLayer中# topkop
+        topk_ids = f"{self.name}_moe_topk_ids"
+        topk_weights = f"{self.name}_moe_topk_weights"
+        topk = create_operator(f"{self.name}_moe_topk", "topk",
+                                         [self.inputs[1]], [topk_weights, topk_ids], attrs)内容，先对专家选择；

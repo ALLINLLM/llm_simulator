@@ -40,16 +40,6 @@ class MatmulOperator(BmmOperator):
         f = super().infer_flops(in_shapes, ctx)
         return f * int(self.attrs.get("topk") or 1)
 
-    def infer_memory(self, in_shapes, in_dtypes, out_shapes, out_dtypes) -> int:
-        total = super().infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)
-        wdims = self.attrs.get("weight_dims")
-        if wdims:
-            n = 1
-            for d in wdims:
-                n *= int(d)
-            total += int(n * DTYPE_BYTES.get(self.attrs.get("weight_dtype") or "bf16", 2.0))
-        return int(total)
-
 
 class QuantMatmulOperator(MatmulOperator):
     """量化 matmul：inputs = (x_quant, x_scale, weight_quant, weight_scale)。

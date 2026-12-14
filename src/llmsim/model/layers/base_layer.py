@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, Any
 from functools import reduce
 from abc import ABC, abstractmethod
 from ..operators import OperatorSpec, create_operator
-from ...comm.quant import DTYPE_BYTES
+from ...comm.quant import DTYPE_BYTES, _BLOCKED_DTYPES
 from ..registry import _layer_registry, register_layer
 from ..metadata import ModelMeta, resolve_component_dtype
 
@@ -18,6 +18,9 @@ class WeightSpec:
     kind: str = ""                # 规范组件名（embed/layers/mla/...）；空则由 kernel 推导
     active_params: int | None = None   # None → 恒等于 params
     buffer: bool = False          # True → 非参数张量（如 rope 表），不进 weight_stats
+    scale_dims: list[int] | None = None   # R25：块量化 scale 形状（随 weight 管理）
+    scale_dtype: str | None = None        # R25：scale 张量 dtype（ue8m0→fp8，否则 fp32）
+    quant_block: list[int] | None = None
 
     @property
     def flat_params(self) -> int:
@@ -30,6 +33,21 @@ class WeightSpec:
 
     def bytes(self) -> float:
         return self.flat_params * DTYPE_BYTES.get(self.dtype, 2.0)
+
+    def bind_scale(self, quant) -> None:
+        """R25：块量化权重绑定 scale 形状/dtype（幂等；非块量化 dtype 无操作）。
+
+        scale 形状 = [*dims[:-2], ceil(d[-2]/b0), ceil(d[-1]/b1)]。"""
+        import math
+        if not getattr(quant, "block", None) or self.dtype not in _BLOCKED_DTYPES:
+            return
+        if len(self.dims) < 2:
+            return
+        b0, b1 = quant.block
+        self.quant_block = quant.block
+        self.scale_dims = [*self.dims[:-2],
+                           math.ceil(self.dims[-2] / b0), math.ceil(self.dims[-1] / b1)]
+        self.scale_dtype = "fp8" if quant.scale_bytes == 1.0 else "fp32"
 
 
 @dataclass
@@ -114,7 +132,7 @@ class _KernelLayer(LayerSpec):
                          parallel=parallel or ParallelSpec(),)
 
     
-_QUANT_DTYPES = ("fp8", "fp8_e4m3", "fp8_e5m2", "int8")
+_QUANT_DTYPES = ("fp8", "fp8_e4m3", "fp8_e5m2", "int8", "fp4")
 
 
 class LinearLayer(LayerSpec):
@@ -154,7 +172,7 @@ class LinearLayer(LayerSpec):
         x_q, x_s = f"{self.name}_x_quant", f"{self.name}_x_scale"
         quant = create_operator(f"{self.name}_quant", "quant", list(self._act_inputs),
                                 [x_q, x_s],
-                                {"op_type": "act_quant", "quant_dtype": aq})
+                                {"op_type": "act_quant", "quant_dtype": aq, "group_wise":w.quant_block[-1]})
         attrs = dict(ops[0].attrs)
         qmm = create_operator(self.name, "quant_matmul",
                               [x_q, x_s, w.name, f"{w.name}_scale"],
@@ -166,7 +184,7 @@ class VocabEmbeddingLayer(LayerSpec):
     def __init__(self, name, inputs, outputs, *, weight=None, parallel=None):
         super().__init__(name=name, inputs=inputs, outputs=outputs,
                          weight=weight,
-                         parallel=parallel or ParallelSpec(), kernel="embedding")
+                         parallel=parallel or ParallelSpec(mode="column", axis=0), kernel="embedding")
         if weight is not None:
             weight.kind = "embed"
 
@@ -266,7 +284,8 @@ class MixtureOfExpertsLayer(LayerSpec):
 
     def __init__(self, name, inputs, outputs, *, num_experts=0, num_experts_per_tok=1,
                  shared_experts=0, intermediate=0, hidden_size=0, weight=None,
-                 parallel=None, fused=True, weight_kind="routed_experts", act_quant=None):
+                 parallel=None, fused=True, weight_kind="routed_experts",
+                 act_quant=None, quant=None, mlp_type=None, vocab_size=None):
         super().__init__(name=name, inputs=inputs, outputs=outputs,
                          parallel=parallel or ParallelSpec(mode="experts"),
                          kernel="moe_experts", attrs_extra={
@@ -277,40 +296,48 @@ class MixtureOfExpertsLayer(LayerSpec):
                              "intermediate": intermediate,
                              "hidden_size": hidden_size,
                              "fused": fused})
+        self.mlp_type = mlp_type
         dtype = getattr(weight, "dtype", "bf16") if weight is not None else "bf16"
         # routed：仅路由专家（shared 不并入，避免 dims[0] 双计）
         w13 = WeightSpec(name=f"{name}.w13.weight",
-                         dims=[num_experts, hidden_size, 2 * intermediate],
+                         dims=[num_experts+shared_experts, hidden_size, 2 * intermediate],
                          dtype=dtype, kind=weight_kind)
-        w13.active_params = num_experts_per_tok * hidden_size * 2 * intermediate
+        w13.active_params = (num_experts_per_tok+shared_experts) * hidden_size * 2 * intermediate
         w2 = WeightSpec(name=f"{name}.w2.weight",
-                        dims=[num_experts, intermediate, hidden_size],
+                        dims=[num_experts+shared_experts, intermediate, hidden_size],
                         dtype=dtype, kind=weight_kind)
-        w2.active_params = num_experts_per_tok * intermediate * hidden_size
+        w2.active_params = (num_experts_per_tok+shared_experts) * intermediate * hidden_size
         weights = [w13, w2]
-        # shared：每专家独立 spec（dims[0]=1），恒激活（R21：挂本层、由算子消费）
-        for si in range(shared_experts):
-            s13 = WeightSpec(name=f"{name}.shared{si}.w13.weight",
-                             dims=[1, hidden_size, 2 * intermediate],
-                             dtype=dtype, kind=weight_kind)
-            s13.active_params = s13.flat_params   # shared 恒激活
-            s2 = WeightSpec(name=f"{name}.shared{si}.w2.weight",
-                            dims=[1, intermediate, hidden_size],
-                            dtype=dtype, kind=weight_kind)
-            s2.active_params = s2.flat_params
-            weights += [s13, s2]
+        # if aq:
+        #     gateup_weights.append(f"{w13.name}_scale")
+        #     down_weights.append(f"{w2.name}_scale")
+        #     weights = [w, w for w in weights]
+        
         self.weight = weights
         self.num_experts = num_experts
         self.num_experts_per_tok = num_experts_per_tok
         self.shared_experts = shared_experts
         self.intermediate = intermediate
         self.fused = fused
+        # R25：scale 随 weight 管理——持有 QuantSpec 的层在构造时绑定 scale
+        if quant is not None:
+            for w in weights:
+                w.bind_scale(quant)
         # act_quant：None=不插 quant 对（MoE 专家计算走 per-expert 组量化，
-        # 图结构保持 gateup/silu/down 三算子）；显式传入 "fp8" 等才启用
+        # 图结构保持 topk/gateup/silu/down 算子序）；显式传入 "fp8" 等才启用
         self.act_quant = act_quant
+        if self.mlp_type == "hash_moe":
+            tid2eid = WeightSpec(name=f"{name}.tid2eid.weight",
+                                dims=[vocab_size, self.num_experts_per_tok],
+                                dtype="int32", kind=weight_kind)
+            weights.append(tid2eid)
 
     def _resolved_act_quant(self) -> str:
-        return self.act_quant or ""
+        if self.act_quant is not None:
+            return self.act_quant
+        ws = [w for w in (self.weight if isinstance(self.weight, list) else [self.weight])
+                if isinstance(w, WeightSpec)]
+        return ws[0].dtype if ws and ws[0].dtype in _QUANT_DTYPES else ""
 
     def op_specs(self) -> list[OperatorSpec]:
         attrs = {"tp": self.parallel.mode, **self.attrs_extra}
@@ -320,13 +347,22 @@ class MixtureOfExpertsLayer(LayerSpec):
             attrs["num_heads_per_card"] = self.parallel.num_heads_per_card
         if self.parallel.num_kv_heads_per_card is not None:
             attrs["num_kv_heads_per_card"] = self.parallel.num_kv_heads_per_card
+        # topkop
+        
+        topk_ids = f"{self.name}_moe_topk_ids"
+        topk_weights = f"{self.name}_moe_topk_weights"
+        if self.mlp_type == "hash_moe":
+            # V4 hash_moe 路由由 token id 直接散列：无权重（对齐旧 V4 count 无 router 项）
+            topk = create_operator(f"{self.name}_hash_moe_router", "hash_moe_router",
+                                    [self.inputs[1], "input_ids"], [topk_weights, topk_ids], attrs=attrs)
+        else:
+            topk = create_operator(f"{self.name}_moe_topk", "topk",
+                                            [self.inputs[1]], [topk_weights, topk_ids], attrs)
         w13, w2 = self.weight[0], self.weight[1]
-        shared13 = [w for w in self.weight[2:] if w.name.endswith("w13.weight")]
-        shared2 = [w for w in self.weight[2:] if w.name.endswith("w2.weight")]
-        # routed + shared 权重全部由 gateup/down 消费（R21：权重必须挂算子）；
-        # fp8 时附 scale 张量输入
-        gateup_weights = [w13.name] + [w.name for w in shared13]
-        down_weights = [w2.name] + [w.name for w in shared2]
+        # shared 已融合进 w13/w2（R26）；fp8 时附 scale 张量输入（scale 随 weight
+        # 管理，R25：WeightSpec.scale_dims）
+        gateup_weights = [w13.name]
+        down_weights = [w2.name]
         aq = self._resolved_act_quant()
         if aq:
             gateup_weights.append(f"{w13.name}_scale")
@@ -337,12 +373,12 @@ class MixtureOfExpertsLayer(LayerSpec):
             gq_out, gq_scale = f"{self.name}_gateup_x_quant", f"{self.name}_gateup_x_scale"
             gq = create_operator(f"{self.name}_gateup_act", "quant",
                                  [self.inputs[0]], [gq_out, gq_scale],
-                                 {"op_type": "act_quant", "quant_dtype": aq})
-            gateup = create_operator(f"{self.name}_moe_gateup", "quant_matmul",
-                                     [gq_out, gq_scale] + gateup_weights, [gateup_out], attrs)
+                                 {"op_type": "act_quant", "quant_dtype": aq, "group_wise":w13.quant_block[-1]})
+            gateup = create_operator(f"{self.name}_moe_gateup", "quant_group_matmul",
+                                     [gq_out, gq_scale] + gateup_weights+[topk_ids], [gateup_out], attrs)
         else:
-            gateup = create_operator(f"{self.name}_moe_gateup", "matmul",
-                                     [self.inputs[0]] + gateup_weights, [gateup_out], attrs)
+            gateup = create_operator(f"{self.name}_moe_gateup", "group_matmul",
+                                     [self.inputs[0]] + gateup_weights+[topk_ids], [gateup_out], attrs)
         gateup.attrs["weight_dtype"] = w13.dtype
         gateup.attrs["weight_dims"] = list(w13.dims)
         gateup.attrs["hidden_out"] = 2 * self.intermediate
@@ -351,30 +387,39 @@ class MixtureOfExpertsLayer(LayerSpec):
         act_out = f"{self.name}_moe_activation_output"
         act = create_operator(f"{self.name}_moe_activation", "silu_mul",
                               [gateup_out], [act_out], {})
-        down_out = list(self.outputs)
+        down_out = f"{self.name}_moe_down_output"
         if aq:
             dq_out, dq_scale = f"{self.name}_down_x_quant", f"{self.name}_down_x_scale"
             dq = create_operator(f"{self.name}_down_act", "quant",
                                  [act_out], [dq_out, dq_scale],
-                                 {"op_type": "act_quant", "quant_dtype": aq})
-            down = create_operator(f"{self.name}_moe_down", "quant_matmul",
-                                   [dq_out, dq_scale] + down_weights, down_out, attrs)
+                                 {"op_type": "act_quant", "quant_dtype": aq, "group_wise":w2.quant_block[-1]})
+            down = create_operator(f"{self.name}_moe_down", "quant_group_matmul",
+                                   [dq_out, dq_scale] + down_weights+[topk_ids], [down_out], attrs)
         else:
-            down = create_operator(f"{self.name}_moe_down", "matmul",
-                                   [act_out] + down_weights, down_out, attrs)
+            down = create_operator(f"{self.name}_moe_down", "group_matmul",
+                                   [act_out] + down_weights+[topk_ids], [down_out], attrs)
         down.attrs["weight_dtype"] = w2.dtype
         down.attrs["weight_dims"] = list(w2.dims)
         down.attrs["hidden_out"] = w2.dims[2]
         down.attrs["num_experts_per_card"] = self.parallel.out_per_card or self.num_experts
         down.attrs["op_type"] = "moe_down"
+        moe_reduce = create_operator(f"{self.name}_moe_reduce", "moe_reduce",
+                        [down_out, topk_weights], list(self.outputs), {"axis":[-2]})
         if aq:
-            return [gq, gateup, act, dq, down]
-        return [gateup, act, down]
+            return [topk, gq, gateup, act, dq, down, moe_reduce]
+        return [topk, gateup, act, down, moe_reduce]
     
 
 def _layers_dtype(meta) -> str:
     """generic 层权重 dtype：layer_dtypes(mlp) > quant.method（fp8 模型 → fp8）。"""
     return resolve_component_dtype(meta, "layers", meta.quant.method)
+
+
+def _wq(meta, name: str, dims, kind: str) -> WeightSpec:
+    """generic builder 权重：dtype 解析 + scale 绑定（R25，随 weight 管理）。"""
+    w = WeightSpec(name=name, dims=list(dims), dtype=_layers_dtype(meta), kind=kind)
+    w.bind_scale(meta.quant)
+    return w
 
 
 def _qkv_layer(meta, tp_size, li, expand, p):
@@ -383,8 +428,7 @@ def _qkv_layer(meta, tp_size, li, expand, p):
     qkv_dim = n_out * meta.head_dim
     return LinearLayer(f"layer{li}_qkv" if expand else "layer0_qkv",
                        [p("x_pre")], [p("qkv")], op_type="qkv_proj",
-                       weight=WeightSpec(f"layer{li}_qkv.weight", [qkv_dim, h],
-                                         dtype=_layers_dtype(meta), kind="layers"),
+                       weight=_wq(meta, f"layer{li}_qkv.weight", [qkv_dim, h], "layers"),
                        parallel=ParallelSpec(
                            mode="column", out_per_card=qkv_dim // tp_size,
                            num_heads_per_card=meta.num_attention_heads // tp_size,
@@ -431,23 +475,20 @@ def _dense_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) ->
                            num_kv_heads_per_card=meta.num_key_value_heads // tp_size)),
         LinearLayer(f"layer{li}_o" if expand else "layer0_o_proj",
                     [p("ctx")], [p("attn_out")], op_type="o_proj",
-                    weight=WeightSpec(f"layer{li}_o.weight", [h, meta.num_attention_heads * meta.head_dim],
-                                      dtype=_layers_dtype(meta), kind="layers"),
+                    weight=_wq(meta, f"layer{li}_o.weight", [h, meta.num_attention_heads * meta.head_dim], "layers"),
                     parallel=ParallelSpec(mode="row", axis=1)),
         NormLayer(f"layer{li}_norm_post" if expand else "layer0_norm_post",
                   [p("attn_out"), p("x_pre") if li == 0 else p("x_pre_residual")], [p("x_post"), p("y_attn_residual")], hidden=h),
         LinearLayer(f"layer{li}_gateup" if expand else "layer0_gate_up",
                             [p("x_post")], [p("gateup_out")], op_type="gateup_proj",
-                            weight=WeightSpec(f"layer{li}_gateup.weight", [ih*2, h],
-                                              dtype=_layers_dtype(meta), kind="layers"),
+                            weight=_wq(meta, f"layer{li}_gateup.weight", [ih*2, h], "layers"),
                             parallel=ParallelSpec(mode="column", axis=0)),
         _KernelLayer(f"layer{li}_activation", "silu_mul",
                                  [p("gateup_out")], [p("act")],
                                  attrs={}),
         LinearLayer(f"layer{li}_down" if expand else "layer0_down",
                     [p("act")], [p("y_mlp")], op_type="down_proj",
-                    weight=WeightSpec(f"layer{li}_down.weight", [h, ih],
-                                      dtype=_layers_dtype(meta), kind="layers"),
+                    weight=_wq(meta, f"layer{li}_down.weight", [h, ih], "layers"),
                     parallel=ParallelSpec(mode="row", axis=1)),
     ]
     dl = DecodeLayerSpec(name=f"layer{li}" if expand else "layer0", depth=li,
@@ -488,13 +529,13 @@ def _moe_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) -> D
                             num_kv_heads_per_card=meta.num_key_value_heads // tp_size)),
         LinearLayer(f"layer{li}_o" if expand else "layer0_o_proj",
                     [p("ctx")], [p("attn_out")], op_type="o_proj",
-                    weight=WeightSpec(f"layer{li}_o.weight", [h, meta.num_attention_heads * meta.head_dim], kind="layers"),
+                    weight=_wq(meta, f"layer{li}_o.weight", [h, meta.num_attention_heads * meta.head_dim], kind="layers"),
                     parallel=ParallelSpec(mode="row", axis=1)),
         NormLayer(f"layer{li}_norm_post" if expand else "layer0_norm_post",
                     [p("attn_out"), p("x_pre") if li == 0 else p("x_pre_residual")], [p("x_post"), p("y_attn_residual")], hidden=h),
         LinearLayer(f"layer{li}_moe_router" if expand else "layer0_moe_router",
                             [p("x_post")], [p("routing")], op_type="matmul",
-                            weight=WeightSpec(f"layer{li}_moe_router.weight", [n_experts, h], kind="layers"),
+                            weight=_wq(meta, f"layer{li}_moe_router.weight", [n_experts, h], kind="layers"),
                             ),
         MixtureOfExpertsLayer(f"layer{li}_moe" if expand else "layer0_moe",
                               [p("x_post"), p("routing")], [p("y_mlp")],
@@ -504,6 +545,7 @@ def _moe_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) -> D
                               hidden_size=h,
                               weight=WeightSpec(f"layer{li}_moe.weight", [mi * n_experts, h],
                                                 dtype=_layers_dtype(meta)),
+                              quant=meta.quant,
                               parallel=ParallelSpec(mode="experts",
                                                     out_per_card=n_experts // tp_size),
                               fused=True,
