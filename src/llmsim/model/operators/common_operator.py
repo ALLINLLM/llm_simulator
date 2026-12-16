@@ -1,6 +1,7 @@
 from __future__ import annotations
 from functools import reduce
 import copy
+import math
 
 from .base_operator import OperatorSpec
 from ...comm.quant import DTYPE_BYTES
@@ -145,6 +146,17 @@ class IoOp(OperatorSpec):
                 if sub_axis[-1] < 0:
                     sub_axis = [dim + v for v in sub_axis]
                 assert dims > sub_axis[-1], f"axis set error, please set again!"
+                # update dim
+                assert len(sub_axis) == 1 or len(sub_shape) == 1 and (-1 not in sub_axis), f"sub_axis:{sub_axis} and sub_shape:{sub_shape} set error, not support two inputs more than 2 dims and sub_axis existing -1, please set again!"
+                if sub_shape.count(-1)==1:
+                    ori_dim = results[sub_axis[0]] if len(sub_axis) == 1 else reduce(lambda x,y:results[x]*results[y], sub_axis)
+                    reduce_sub_shape = reduce(lambda x,y:x*y, sub_shape)
+                    indice = list(sub_shape).index(-1)
+                    sub_shape[indice] = math.ceil(ori_dim/(-reduce_sub_shape))
+                    
+                elif -1 in sub_shape:
+                    raise RuntimeError(f"sub_shape:{sub_shape} -1 dim must less than 2")
+                    
                 results[sub_axis[0]:sub_axis[-1]+1]=sub_shape
             return [results]
         if op == "transpose":

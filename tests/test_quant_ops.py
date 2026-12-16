@@ -72,10 +72,10 @@ def test_fp8_linear_memory_reads_quant_bytes():
 def test_moe_fp8_seed_topk_first_with_fp8_attrs():
     """fp8 seed 自动推导 act_quant（R25 group_wise 量化路径）。"""
     ops = moe().op_specs()
-    assert [o.op_type for o in ops] == ["topk", "act_quant", "moe_gateup",
-                                        "silu_mul", "act_quant", "moe_down",
-                                        "moe_reduce"]
-    g, d = ops[2], ops[5]
+    assert [o.op_type for o in ops] == ["dispatch", "topk", "act_quant",
+                                        "moe_gateup", "silu_mul", "act_quant",
+                                        "moe_down", "moe_reduce", "combine"]
+    g, d = ops[3], ops[6]
     assert g.kernel == "quant_group_matmul" and d.kernel == "quant_group_matmul"
     assert g.attrs["weight_dtype"] == "fp8" and d.attrs["weight_dtype"] == "fp8"
     assert g.inputs == ["moe_gateup_x_quant", "moe_gateup_x_scale",
@@ -88,33 +88,35 @@ def test_moe_explicit_act_quant_equals_auto():
     """显式 act_quant 与 seed-dtype 自动推导等价。"""
     auto = [o.op_type for o in moe().op_specs()]
     explicit = [o.op_type for o in moe(act_quant="fp8").op_specs()]
-    assert auto == explicit == ["topk", "act_quant", "moe_gateup",
-                                "silu_mul", "act_quant", "moe_down", "moe_reduce"]
+    assert auto == explicit == ["dispatch", "topk", "act_quant", "moe_gateup",
+                                "silu_mul", "act_quant", "moe_down",
+                                "moe_reduce", "combine"]
 
 
 def test_bf16_moe_keeps_group_matmul_kernels():
     ops = moe(weight=WeightSpec("seed", [1], dtype="bf16")).op_specs()
-    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul",
-                                        "moe_down", "moe_reduce"]
-    assert ops[1].kernel == "group_matmul" and ops[3].kernel == "group_matmul"
+    assert [o.op_type for o in ops] == ["dispatch", "topk", "moe_gateup",
+                                        "silu_mul", "moe_down", "moe_reduce",
+                                        "combine"]
+    assert ops[2].kernel == "group_matmul" and ops[4].kernel == "group_matmul"
 
 
 def test_fp4_moe_also_takes_quant_path():
     """fp4 已纳入量化 dtype 家族（_QUANT_DTYPES）：同样走 quant 对 + group。"""
     ops = moe(weight=WeightSpec("seed", [1], dtype="fp4")).op_specs()
-    assert [o.op_type for o in ops] == ["topk", "act_quant", "moe_gateup",
-                                        "silu_mul", "act_quant", "moe_down",
-                                        "moe_reduce"]
-    assert ops[2].kernel == "quant_group_matmul"
+    assert [o.op_type for o in ops] == ["dispatch", "topk", "act_quant",
+                                        "moe_gateup", "silu_mul", "act_quant",
+                                        "moe_down", "moe_reduce", "combine"]
+    assert ops[3].kernel == "quant_group_matmul"
 
 
 def test_moe_group_shapes_and_flops():
     ops = moe(act_quant="fp8").op_specs()
-    gq = ops[2]
+    gq = ops[3]
     # gateup：[b,s,h] × w13[E,h,2mi] × topk_ids → [b,s,topk,2mi]
     ins = [[2, 4, 32], [2, 4, 1], [8, 32, 128], [1, 1], [2, 4, 2]]
     assert gq.infer_shapes(ins) == [[2, 4, 2, 128]]
-    dq = ops[5]
+    dq = ops[6]
     # down：[b,s,topk,mi] × w2[E,mi,h] × topk_ids → [b,s,topk,h]
     ins_d = [[2, 4, 2, 64], [2, 4, 2, 1], [8, 64, 32], [1, 1], [2, 4, 2]]
     assert dq.infer_shapes(ins_d) == [[2, 4, 2, 32]]

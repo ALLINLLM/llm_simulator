@@ -117,6 +117,9 @@ src/llmsim/
 └── util/io.py                # yaml/json 读写、报告渲染（report.txt/json/yaml）
 ```
 
+## 模型架构
+https://gitdiagram.com/allinllm/llm_simulator
+
 ## 需求映射
 
 | 需求 | 实现 | 说明 |

@@ -1,3 +1,6 @@
+import math
+import copy
+
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from functools import reduce
@@ -6,6 +9,7 @@ from ..operators import OperatorSpec, create_operator
 from ...comm.quant import DTYPE_BYTES, _BLOCKED_DTYPES
 from ..registry import _layer_registry, register_layer
 from ..metadata import ModelMeta, resolve_component_dtype
+from ...config.config import ParallelConfig
 
 
 @dataclass
@@ -21,6 +25,7 @@ class WeightSpec:
     scale_dims: list[int] | None = None   # R25：块量化 scale 形状（随 weight 管理）
     scale_dtype: str | None = None        # R25：scale 张量 dtype（ue8m0→fp8，否则 fp32）
     quant_block: list[int] | None = None
+    shard_axis: int | None = None         # R29：并行权重切分维（column/experts→0，row→1）
 
     @property
     def flat_params(self) -> int:
@@ -52,12 +57,14 @@ class WeightSpec:
 
 @dataclass
 class ParallelSpec:
-    mode: str = "none"                     # column | row | kv_heads | experts | none
+    mode: str = None                     # column | row | kv_heads | experts | None
     axis: int = 0
-    out_per_card: int | None = None
-    num_heads_per_card: int | None = None
-    num_kv_heads_per_card: int | None = None
-    reduce: str = "allreduce"
+    # out_per_card: int | None = None
+    # num_heads_per_card: int | None = None
+    # num_kv_heads_per_card: int | None = None
+    world_size: int = 1
+    communication_ops_type: str | None = None
+    communication_ops_axis: int = -1
 
 
 @dataclass
@@ -65,12 +72,16 @@ class LayerSpec:
     name: str
     inputs: list[str] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)
-    parallel: ParallelSpec = field(default_factory=ParallelSpec)
+    parallel: ParallelConfig = field(default_factory=ParallelConfig)
     attrs_extra: dict = field(default_factory=dict)
     kernel: str = ""                       # 展开 kernel op_type（空=多个 kernel 需覆盖 op_specs
     weight: list[WeightSpec]| WeightSpec | None = None
+    parallel_spec: ParallelSpec = field(default_factory=ParallelSpec)
+    layer_name: str = ""
     
     def __post_init__(self):
+        self.layer_name = self.name # 用来避免pp size时增加多stage时，区分layer_name（表示layer和operator的name）和name用来创建内部tensor的name前缀
+        self.activate_inputs = copy.deepcopy(self.inputs)
         if self.weight is None:
             return
         elif isinstance(self.weight, WeightSpec):
@@ -83,20 +94,52 @@ class LayerSpec:
             raise NotImplementedError(f"op_specs() not implemented for {type(self).__name__}")
         if not self.attrs_extra.get("op_type") and self.kernel:
             self.attrs_extra["op_type"] = self.kernel
-        attrs = {"tp": self.parallel.mode, **self.attrs_extra}
-        if self.parallel.out_per_card is not None:
-            attrs["out_dim_per_card"] = self.parallel.out_per_card
-        if self.parallel.num_heads_per_card is not None:
-            attrs["num_heads_per_card"] = self.parallel.num_heads_per_card
-        if self.parallel.num_kv_heads_per_card is not None:
-            attrs["num_kv_heads_per_card"] = self.parallel.num_kv_heads_per_card
-        return [create_operator(self.name, self.ops_dtype,
+        attrs = self.attrs_extra
+        return [create_operator(self.layer_name, self.ops_dtype,
                                 list(self.inputs), list(self.outputs), attrs)]
 
     @property
     def ops_dtype(self) -> str:
         """kernel → ops_dtype 归类（基类推导，子类可覆盖）。"""
         return self.attrs_extra.get("op_type") or self.kernel
+
+    def _mark_weight_shard(self) -> None:
+        """R29：按 ParallelSpec 标注权重切分维（column/experts→0，row→1）。"""
+        mode = getattr(self.parallel, "mode", "none")
+        ws = self.weight if isinstance(self.weight, list) else [self.weight]
+        for w in ws:
+            if not isinstance(w, WeightSpec):
+                continue
+            if mode == "column":
+                w.shard_axis = self.parallel.axis or 0
+            elif mode == "row":
+                w.shard_axis = self.parallel.axis or 1
+            elif mode == "experts":
+                w.shard_axis = 0
+
+    def _append_parallel_comm(self, ops) -> list:
+        """R29：row 并行输出 → allreduce（原位）；其余并行由子类处理。"""
+        communication_op = self._generate_parallel_comm(f"{self.layer_name}", ops[-1].outputs, list(self.outputs), self.parallel_spec)
+        if communication_op is not None:
+            # update pre ops output and communication_op inputs, add suffix
+            suffix="communication"
+            for idx, _ in enumerate(ops[-1].outputs):
+                communication_op.inputs[idx] = ops[-1].outputs[idx] = f"{ops[-1].outputs[idx]}_{suffix}"
+                
+            ops.append(communication_op)
+        return ops
+    
+    def _generate_parallel_comm(self, name, input_list, output_list, parallel_spec) -> OperatorSpec:
+        """R29：row 并行输出 → allreduce（原位）；其余并行由子类处理。"""
+        self._mark_weight_shard()
+        if parallel_spec is None:
+            return None
+        world_size = parallel_spec.world_size
+        communication_ops_type = parallel_spec.communication_ops_type
+        if communication_ops_type is not None and world_size>1:
+            return create_operator(f"{name}_{communication_ops_type}", communication_ops_type,
+                                        list(input_list), list(output_list), {"world_size": world_size, "communication_ops_axis": parallel_spec.communication_ops_axis})
+        return None
     
 @dataclass
 class DecodeLayerSpec:
@@ -129,15 +172,15 @@ class _KernelLayer(LayerSpec):
         super().__init__(name=name, inputs=list(inputs), outputs=list(outputs),
                          weight=weight,
                          kernel=kernel, attrs_extra=dict(attrs or {}),
-                         parallel=parallel or ParallelSpec(),)
+                         parallel=parallel,)
 
     
 _QUANT_DTYPES = ("fp8", "fp8_e4m3", "fp8_e5m2", "int8", "fp4")
 
 
-class LinearLayer(LayerSpec):
+class BaseLinearLayer(LayerSpec):
     def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
-                 bias=None, parallel=None, attrs_extra=None, act_quant=None):
+                 bias=None, parallel=None, attrs_extra=None, act_quant=None, parallel_spec=None):
         # act_quant：None=按权重 dtype 自动判定（fp8/int8 族 → 在线量化）；
         # ""=强制关闭；"fp8" 等=强制开启。
         self.act_quant = act_quant
@@ -146,8 +189,31 @@ class LinearLayer(LayerSpec):
         attrs_extra["BT"] = True
         super().__init__(name=name, inputs=inputs, outputs=outputs,
                          weight=[weight, bias],
-                         parallel=parallel or ParallelSpec(),
-                         attrs_extra=attrs_extra or {}, kernel=op_type or name.split("_")[-1])
+                         parallel=parallel,
+                         attrs_extra=attrs_extra or {}, kernel=op_type or name.split("_")[-1],
+                         parallel_spec=parallel_spec)
+        self._mark_weight_shard()
+        self.postprocess_weight_info()
+        
+    def postprocess_weight_info(self):
+        if self.parallel_spec is None:
+            return
+        tp_size = self.parallel_spec.world_size
+        axis = self.parallel_spec.axis
+        assert axis >= 0, f'axis must be more than -1'
+        if tp_size > 1:
+            if isinstance(self.weight, WeightSpec):
+                if len(self.weight.dims) > axis:
+                    self.weight.dims[axis] = math.ceil(self.weight.dims[axis]/tp_size) 
+                    if self.weight.scale_dims is not None:
+                        self.weight.scale_dims[axis] = math.ceil(self.weight.scale_dims[axis]/tp_size)
+            else:
+                for w in self.weight:
+                    if not isinstance(w, WeightSpec) or len(w.dims) <= axis:
+                        continue
+                    w.dims[axis] = math.ceil(w.dims[axis]/tp_size) 
+                    if w.scale_dims is not None:
+                        w.scale_dims[axis] = math.ceil(w.scale_dims[axis]/tp_size)
 
     def _resolved_act_quant(self) -> str:
         if self.act_quant is not None:
@@ -165,35 +231,154 @@ class LinearLayer(LayerSpec):
             ops[0].attrs["weight_dtype"] = ws[0].dtype
         aq = self._resolved_act_quant()
         if not aq or not ws:
-            return ops
+            return self._append_parallel_comm(ops)
         # fp8/int8 权重：插 QuantOp(x→x_quant,x_scale) + QuantMatmulOp
         # (x_quant, x_scale, weight_quant, weight_scale)
         w = ws[0]
         x_q, x_s = f"{self.name}_x_quant", f"{self.name}_x_scale"
-        quant = create_operator(f"{self.name}_quant", "quant", list(self._act_inputs),
+        quant = create_operator(f"{self.layer_name}_quant", "quant", list(self._act_inputs),
                                 [x_q, x_s],
                                 {"op_type": "act_quant", "quant_dtype": aq, "group_wise": (w.quant_block[-1] if w.quant_block else None)})
         attrs = dict(ops[0].attrs)
-        qmm = create_operator(self.name, "quant_matmul",
+        qmm = create_operator(self.layer_name, "quant_matmul",
                               [x_q, x_s, w.name, f"{w.name}_scale"],
                               list(self.outputs), attrs)
-        return [quant, qmm]
+        ops = [quant, qmm]
+        return self._append_parallel_comm(ops)
+
+
+class ReplicateLinearLayer(BaseLinearLayer):
+    def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
+                 bias=None, parallel=None, attrs_extra=None, act_quant=None):
+        super().__init__(name=name, inputs=inputs, outputs=outputs,
+                         op_type=op_type,
+                         weight=weight,
+                         bias=bias,
+                         parallel=parallel,
+                         attrs_extra=attrs_extra,
+                         act_quant=act_quant
+                         )
+
+
+class ColumnParallelLinearLayer(BaseLinearLayer):
+    def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
+                 bias=None, parallel=None, attrs_extra=None, act_quant=None):
+        parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type=None, world_size=parallel.tp_size if parallel is not None else 1)
+        super().__init__(name=name, inputs=inputs, outputs=outputs,
+                         op_type=op_type,
+                         weight=weight,
+                         bias=bias,
+                         parallel=parallel,
+                         attrs_extra=attrs_extra,
+                         act_quant=act_quant,
+                         parallel_spec=parallel_spec,
+                         )
+
+
+class QKVColumnParallelLinearLayer(BaseLinearLayer):
+    def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
+                 bias=None, parallel=None, attrs_extra=None, act_quant=None):
+        parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type=None, world_size=parallel.tp_size if parallel is not None else 1)
+        super().__init__(name=name, inputs=inputs, outputs=outputs,
+                         op_type=op_type,
+                         weight=weight,
+                         bias=bias,
+                         parallel=parallel,
+                         attrs_extra=attrs_extra,
+                         act_quant=act_quant,
+                         parallel_spec=parallel_spec,
+                         )
+        
+    def postprocess_weight_info(self):
+        if self.parallel_spec is None:
+            return
+        tp_size = self.parallel_spec.world_size
+        axis = self.parallel_spec.axis
+        assert axis >= 0, f'axis must be more than -1'
+        n_h = self.attrs_extra.get("num_attention_heads",1)
+        n_kv_h = self.attrs_extra.get("num_key_value_heads",1)
+        hd = self.attrs_extra.get("head_dim",1)
+        
+        assert (n_h % tp_size == 0) and \
+            (n_kv_h % tp_size == 0), f"n_kv_h: {n_kv_h}, n_h: {n_h} must be divide by tp_size: {tp_size}"
+        
+        if tp_size > 1:
+            if isinstance(self.weight, WeightSpec):
+                if len(self.weight.dims) > axis:
+                    assert (n_h+2*n_kv_h)*hd == self.weight.dims[axis], f"weight.dims[axis] must be (n_h+2*n_kv_h)*h"
+                    split_dim = (math.ceil(n_h/tp_size)+2*math.ceil(n_kv_h/tp_size))*hd
+                    self.weight.dims[axis] = split_dim 
+                    if self.weight.scale_dims is not None:
+                        self.weight.scale_dims[axis] = split_dim
+            else:
+                for w in self.weight:
+                    if not isinstance(w, WeightSpec) or len(w.dims) <= axis:
+                        continue
+                    assert (n_h+2*n_kv_h)*hd == w.dims[axis], f"weight.dims[axis] must be (n_h+2*n_kv_h)*h"
+                    split_dim = (math.ceil(n_h/tp_size)+2*math.ceil(n_kv_h/tp_size))*hd
+                    w.dims[axis] = split_dim
+                    if w.scale_dims is not None:
+                        w.scale_dims[axis] = split_dim
+
+     
+class RowParallelLinearLayer(BaseLinearLayer):
+    def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
+                 bias=None, parallel=None, attrs_extra=None, act_quant=None):
+        parallel_spec = ParallelSpec(mode="row", axis=1, communication_ops_type="allreduce", world_size=parallel.tp_size if parallel is not None else 1)
+        super().__init__(name=name, inputs=inputs, outputs=outputs,
+                         op_type=op_type,
+                         weight=weight,
+                         bias=bias,
+                         parallel=parallel,
+                         attrs_extra=attrs_extra,
+                         act_quant=act_quant,
+                         parallel_spec=parallel_spec
+                         )
 
 
 class VocabEmbeddingLayer(LayerSpec):
     def __init__(self, name, inputs, outputs, *, weight=None, parallel=None):
         super().__init__(name=name, inputs=inputs, outputs=outputs,
                          weight=weight,
-                         parallel=parallel or ParallelSpec(mode="column", axis=0), kernel="embedding")
+                         parallel=parallel,
+                         kernel="embedding")
+        self.parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type="allreduce", world_size=parallel.tp_size if parallel is not None else 1)
         if weight is not None:
             weight.kind = "embed"
+        self.postprocess_weight_info()
+            
+    def postprocess_weight_info(self):
+        if self.parallel_spec is None:
+            return
+        tp_size = self.parallel_spec.world_size
+        axis = self.parallel_spec.axis
+        assert axis >= 0, f'axis must be more than -1'
+        if tp_size > 1:
+            if isinstance(self.weight, WeightSpec):
+                if len(self.weight.dims) > axis:
+                    self.weight.dims[axis] = math.ceil(self.weight.dims[axis]/tp_size) 
+                    if self.weight.scale_dims is not None:
+                        self.weight.scale_dims[axis] = math.ceil(self.weight.scale_dims[axis]/tp_size)
+            else:
+                for w in self.weight:
+                    if not isinstance(w, WeightSpec) or len(w.dims) <= axis:
+                        continue
+                    w.dims[axis] = math.ceil(w.dims[axis]/tp_size) 
+                    if w.scale_dims is not None:
+                        w.scale_dims[axis] = math.ceil(w.scale_dims[axis]/tp_size)
+
+    def op_specs(self) -> list[OperatorSpec]:
+        ops = super().op_specs()
+        return self._append_parallel_comm(ops)
 
 
-class ParallelLmLayer(LinearLayer):
+class ParallelLmLayer(BaseLinearLayer):
     def __init__(self, name, inputs, outputs, *, weight=None, parallel=None):
+        parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type="allgather", world_size=parallel.tp_size if parallel is not None else 1, communication_ops_axis=-1)
         super().__init__(name=name, inputs=inputs, outputs=outputs,
                          weight=weight,
-                         parallel=parallel or ParallelSpec(mode="column", axis=0), op_type="lm_head")
+                         parallel=parallel, op_type="lm_head",
+                         parallel_spec=parallel_spec)
         if weight is not None:
             weight.kind = "lm_head"
             
@@ -202,22 +387,17 @@ class ParallelLmLayer(LinearLayer):
             raise NotImplementedError(f"op_specs() not implemented for {type(self).__name__}")
         if not self.attrs_extra.get("op_type") and self.kernel:
             self.attrs_extra["op_type"] = self.kernel
-        attrs = {"tp": self.parallel.mode, **self.attrs_extra}
-        if self.parallel.out_per_card is not None:
-            attrs["out_dim_per_card"] = self.parallel.out_per_card
-        if self.parallel.num_heads_per_card is not None:
-            attrs["num_heads_per_card"] = self.parallel.num_heads_per_card
-        if self.parallel.num_kv_heads_per_card is not None:
-            attrs["num_kv_heads_per_card"] = self.parallel.num_kv_heads_per_card
+        attrs = self.attrs_extra
         # last-token gather：仅采样位置进入 lm_head（logits [b,1,vocab]）
-        index_array_op = create_operator(f"{self.name}_index_array", "index_array",
+        index_array_op = create_operator(f"{self.layer_name}_index_array", "index_array",
                                          [self.inputs[0]],
                                          [f"{self.inputs[0]}_index_array"],
                                          {"axis": [1], "shapes": [1]})
-        lm_head_op = create_operator(self.name, self.ops_dtype,
+        lm_head_op = create_operator(self.layer_name, self.ops_dtype,
                                      [f"{self.inputs[0]}_index_array", *self.inputs[1:]],
                                      list(self.outputs), attrs)
-        return [index_array_op, lm_head_op]
+        ops = [index_array_op, lm_head_op]
+        return self._append_parallel_comm(ops)
 
 
 class NormLayer(LayerSpec):
@@ -249,33 +429,29 @@ class RopeLayer(LayerSpec):
 
 class AttentionLayer(LayerSpec):
     def __init__(self, name, inputs, outputs, *, impl="sdpa", num_heads=0, num_kv_heads=0,
-                 head_dim=0, parallel=None, mla_attrs=None, **extra):
+                 head_dim=0, parallel=None, **extra):
         kernel = {"sdpa": "attn", "sliding": "attn", "mla": "attn_mla",
                   "sparse_attn": "sparse_attn"}.get(impl, "attn")
         # sdpa/sliding 拥有独立 v（d_v = head_dim）；mla/sparse 为吸收态（无 v 项）
         if impl in ("sdpa", "sliding"):
             extra.setdefault("v_head_dim", head_dim)
+        extra["num_heads"] = num_heads
+        extra["num_kv_heads"] = num_kv_heads
+        extra["head_dim"] = head_dim
         super().__init__(name=name, inputs=inputs, outputs=outputs,
-                         parallel=parallel or ParallelSpec(), kernel=kernel,
+                         parallel=parallel, kernel=kernel,
                          attrs_extra={"head_dim": head_dim, **extra})
-        self.impl = impl
-        self.num_heads = num_heads
-        self.num_kv_heads = num_kv_heads
-        self.head_dim = head_dim
-        self.mla_attrs = mla_attrs or {}
-
-    def op_specs(self) -> list[OperatorSpec]:
-        (o,) = super().op_specs()
-        o.attrs["num_heads"] = self.num_heads            # 模型级 head 数（FLOPs 口径）
-        o.attrs["num_kv_heads"] = self.num_kv_heads            # 模型级 head 数（FLOPs 口径）
-        if o.attrs.get("num_heads_per_card") is None:
-            o.attrs["num_heads_per_card"] = self.num_heads
-        o.attrs["num_kv_heads_per_card"] = (self.parallel.num_kv_heads_per_card
-                                            or self.num_kv_heads)
-        if self.mla_attrs and self.impl in ("mla", "sparse_attn"):
-            o.attrs.update(self.mla_attrs)
-        return [o]
-
+        self.parallel_spec = ParallelSpec(world_size=parallel.tp_size if parallel is not None else 1)
+        self.postprocess_headnum_info()
+        
+    def postprocess_headnum_info(self):
+        if self.parallel_spec is None:
+            return
+        tp_size = self.parallel_spec.world_size
+        assert (self.attrs_extra["num_heads"] % tp_size == 0), f"n_kv_h: {self.attrs_extra['num_heads']} must be divide by tp_size: {tp_size}"
+        self.attrs_extra["num_heads"] = math.ceil(self.attrs_extra["num_heads"]/tp_size)
+        self.attrs_extra["num_kv_heads"] = math.ceil(self.attrs_extra["num_kv_heads"]/tp_size)
+        
 
 class MixtureOfExpertsLayer(LayerSpec):
     """MoE 层：routed w13/w2（active=topk 份额）+ shared{i} 独立 WeightSpec
@@ -287,7 +463,7 @@ class MixtureOfExpertsLayer(LayerSpec):
                  parallel=None, fused=True, weight_kind="routed_experts",
                  act_quant=None, quant=None, mlp_type=None, vocab_size=None):
         super().__init__(name=name, inputs=inputs, outputs=outputs,
-                         parallel=parallel or ParallelSpec(mode="experts"),
+                         parallel=parallel,
                          kernel="moe_experts", attrs_extra={
                              "num_experts": num_experts,
                              "num_experts_per_tok": num_experts_per_tok,
@@ -319,6 +495,10 @@ class MixtureOfExpertsLayer(LayerSpec):
         self.shared_experts = shared_experts
         self.intermediate = intermediate
         self.fused = fused
+        self.topk_per_token = num_experts_per_tok+shared_experts if fused else num_experts_per_tok
+        # R29：专家维切分标注
+        for w in weights:
+            w.shard_axis = 0
         # R25：scale 随 weight 管理——持有 QuantSpec 的层在构造时绑定 scale
         if quant is not None:
             for w in weights:
@@ -332,6 +512,59 @@ class MixtureOfExpertsLayer(LayerSpec):
                                 dtype="int32", kind=weight_kind)
             tid2eid.buffer = True     # token-id→expert 查找表：路由元数据，非参数
             weights.append(tid2eid)
+        self.ep_size = parallel.ep_size if parallel is not None else 1
+        self.tp_size = math.ceil((parallel.tp_size*parallel.cp_size) / self.ep_size) if parallel is not None else 1
+        
+        self.dispatch_parallel_spec = None
+        self.combined_parallel_spec = None
+        self.tp_parallel_spec = None
+        if self.ep_size > 1:
+            self.dispatch_parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type="dispatch", world_size=self.ep_size, communication_ops_axis=0)
+            self.combined_parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type="combine", world_size=self.ep_size, communication_ops_axis=0)
+        if self.tp_size > 1:
+            self.tp_parallel_spec = ParallelSpec(mode="row", axis=2, communication_ops_type="allreduce", world_size=self.tp_size)
+        self.postprocess_weight_info()
+            
+    def postprocess_weight_info(self):
+        if self.ep_size > 1:
+            axis = self.dispatch_parallel_spec.axis
+            assert axis >= 0, f'axis must be more than -1'
+            if isinstance(self.weight, WeightSpec):
+                if len(self.weight.dims) > axis:
+                    self.weight.dims[axis] = math.ceil(self.weight.dims[axis]/self.ep_size) 
+                    if self.weight.scale_dims is not None:
+                        self.weight.scale_dims[axis] = math.ceil(self.weight.scale_dims[axis]/self.ep_size)
+            else:
+                for w in self.weight:
+                    if not isinstance(w, WeightSpec) or len(w.dims) <= axis:
+                        continue
+                    w.dims[axis] = math.ceil(w.dims[axis]/self.ep_size) 
+                    if w.scale_dims is not None:
+                        w.scale_dims[axis] = math.ceil(w.scale_dims[axis]/self.ep_size)
+        if self.tp_size > 1:
+            axis = self.tp_parallel_spec.axis
+            assert axis >= 0, f'axis must be more than -1'
+            if isinstance(self.weight, WeightSpec):
+                if len(self.weight.dims) > axis:
+                    self.weight.dims[axis] = math.ceil(self.weight.dims[axis]/self.tp_size) 
+                    if self.weight.scale_dims is not None:
+                        self.weight.scale_dims[axis] = math.ceil(self.weight.scale_dims[axis]/self.tp_size)
+            else:
+                for w in self.weight:
+                    w.dims[axis] = math.ceil(w.dims[axis]/self.tp_size) 
+                    if w.scale_dims is not None:
+                        w.scale_dims[axis] = math.ceil(w.scale_dims[axis]/self.tp_size)
+            
+    def _generate_parallel_comm(self, name, input_list, output_list, parallel_spec) -> OperatorSpec:
+        """R29：row 并行输出 → allreduce（原位）；其余并行由子类处理。"""
+        if parallel_spec is None:
+            return None
+        world_size = parallel_spec.world_size
+        communication_ops_type = parallel_spec.communication_ops_type
+        if communication_ops_type is not None and world_size>1:
+            return create_operator(name, communication_ops_type,
+                                        list(input_list), list(output_list), {"world_size": world_size, "communication_ops_axis": parallel_spec.communication_ops_axis})
+        return None
 
     def _resolved_act_quant(self) -> str:
         if self.act_quant is not None:
@@ -341,26 +574,34 @@ class MixtureOfExpertsLayer(LayerSpec):
         return ws[0].dtype if ws and ws[0].dtype in _QUANT_DTYPES else ""
 
     def op_specs(self) -> list[OperatorSpec]:
-        attrs = {"tp": self.parallel.mode, **self.attrs_extra}
-        if self.parallel.out_per_card is not None:
-            attrs["out_dim_per_card"] = self.parallel.out_per_card
-        if self.parallel.num_heads_per_card is not None:
-            attrs["num_heads_per_card"] = self.parallel.num_heads_per_card
-        if self.parallel.num_kv_heads_per_card is not None:
-            attrs["num_kv_heads_per_card"] = self.parallel.num_kv_heads_per_card
-        # topkop
-        
+        attrs = self.attrs_extra
+
         topk_ids = f"{self.name}_moe_topk_ids"
         topk_weights = f"{self.name}_moe_topk_weights"
         if self.mlp_type == "hash_moe":
             # V4 hash_moe 路由由 token id 查 tid2eid 表（无 router 权重参数）
             tid2eid = self.weight[-1]
-            topk = create_operator(f"{self.name}_hash_moe_router", "hash_moe_router",
+            topk = create_operator(f"{self.layer_name}_hash_moe_router", "hash_moe_router",
                                     [self.inputs[1], "input_ids", tid2eid.name],
                                     [topk_weights, topk_ids], attrs=attrs)
         else:
-            topk = create_operator(f"{self.name}_moe_topk", "topk",
+            topk = create_operator(f"{self.layer_name}_moe_topk", "topk",
                                             [self.inputs[1]], [topk_weights, topk_ids], attrs)
+                                
+        unsqueeze_out = f"{self.inputs[0]}_unsqueeze"
+        unsqueeze = create_operator(f"{self.layer_name}_moe_unsqueeze", "unsqueeze",
+                                                            [self.inputs[0]], [unsqueeze_out], attrs={"axis":[-2]})
+        expand_out = f"{self.inputs[0]}_expand"
+        expand = create_operator(f"{self.layer_name}_moe_expand", "expand",
+                                                    [unsqueeze_out], [expand_out], attrs={"axis":[-2],"values": [self.topk_per_token]})
+        
+        # R29：EP dispatch——token a2a 分发至专家所在卡（先于专家选择/计算）
+        dsp_out = f"{self.inputs[0]}_dispatched"
+        dispatch = self._generate_parallel_comm(f"{self.layer_name}", [expand_out, topk_ids], [dsp_out], self.dispatch_parallel_spec)
+        x_in = dsp_out
+        if dispatch is None:
+            x_in = expand_out
+            
         w13, w2 = self.weight[0], self.weight[1]
         # shared 已融合进 w13/w2（R26）；fp8 时附 scale 张量输入（scale 随 weight
         # 管理，R25：WeightSpec.scale_dims）
@@ -374,43 +615,63 @@ class MixtureOfExpertsLayer(LayerSpec):
         gateup_out = f"{self.name}_moe_gateup_output"
         if aq:
             gq_out, gq_scale = f"{self.name}_gateup_x_quant", f"{self.name}_gateup_x_scale"
-            gq = create_operator(f"{self.name}_gateup_act", "quant",
-                                 [self.inputs[0]], [gq_out, gq_scale],
+            gq = create_operator(f"{self.layer_name}_gateup_act", "quant",
+                                 [x_in], [gq_out, gq_scale],
                                  {"op_type": "act_quant", "quant_dtype": aq, "group_wise": (w13.quant_block[-1] if w13.quant_block else None)})
-            gateup = create_operator(f"{self.name}_moe_gateup", "quant_group_matmul",
+            gateup = create_operator(f"{self.layer_name}_moe_gateup", "quant_group_matmul",
                                      [gq_out, gq_scale] + gateup_weights+[topk_ids], [gateup_out], attrs)
         else:
-            gateup = create_operator(f"{self.name}_moe_gateup", "group_matmul",
-                                     [self.inputs[0]] + gateup_weights+[topk_ids], [gateup_out], attrs)
+            gateup = create_operator(f"{self.layer_name}_moe_gateup", "group_matmul",
+                                     [x_in] + gateup_weights+[topk_ids], [gateup_out], attrs)
         gateup.attrs["weight_dtype"] = w13.dtype
         gateup.attrs["weight_dims"] = list(w13.dims)
         gateup.attrs["hidden_out"] = 2 * self.intermediate
-        gateup.attrs["num_experts_per_card"] = self.parallel.out_per_card or self.num_experts
+        # gateup.attrs["num_experts_per_card"] = self.parallel.out_per_card or self.num_experts
         gateup.attrs["op_type"] = "moe_gateup"
         act_out = f"{self.name}_moe_activation_output"
-        act = create_operator(f"{self.name}_moe_activation", "silu_mul",
+        act = create_operator(f"{self.layer_name}_moe_activation", "silu_mul",
                               [gateup_out], [act_out], {})
         down_out = f"{self.name}_moe_down_output"
         if aq:
             dq_out, dq_scale = f"{self.name}_down_x_quant", f"{self.name}_down_x_scale"
-            dq = create_operator(f"{self.name}_down_act", "quant",
+            dq = create_operator(f"{self.layer_name}_down_act", "quant",
                                  [act_out], [dq_out, dq_scale],
                                  {"op_type": "act_quant", "quant_dtype": aq, "group_wise": (w2.quant_block[-1] if w2.quant_block else None)})
-            down = create_operator(f"{self.name}_moe_down", "quant_group_matmul",
+            down = create_operator(f"{self.layer_name}_moe_down", "quant_group_matmul",
                                    [dq_out, dq_scale] + down_weights+[topk_ids], [down_out], attrs)
         else:
-            down = create_operator(f"{self.name}_moe_down", "group_matmul",
+            down = create_operator(f"{self.layer_name}_moe_down", "group_matmul",
                                    [act_out] + down_weights+[topk_ids], [down_out], attrs)
         down.attrs["weight_dtype"] = w2.dtype
         down.attrs["weight_dims"] = list(w2.dims)
         down.attrs["hidden_out"] = w2.dims[2]
-        down.attrs["num_experts_per_card"] = self.parallel.out_per_card or self.num_experts
+        # down.attrs["num_experts_per_card"] = self.parallel.out_per_card or self.num_experts
         down.attrs["op_type"] = "moe_down"
-        moe_reduce = create_operator(f"{self.name}_moe_reduce", "moe_reduce",
-                        [down_out, topk_weights], list(self.outputs), {"axis":[-2]})
+        
+        # tp_size > 1:
+        tp_out = f"{self.name}_allreduce"
+        allreduce = self._generate_parallel_comm(f"{self.layer_name}", [down_out], [tp_out], self.tp_parallel_spec)
+        if allreduce is None:
+            tp_out = down_out
+        
+        # R29：EP dispatch——token a2a 分发至专家所在卡（先于专家选择/计算）
+        cmb_out = f"{self.name}_combined"
+        combine = self._generate_parallel_comm(f"{self.layer_name}", [tp_out, topk_ids], [cmb_out], self.combined_parallel_spec)
+        if combine is None:
+            cmb_out = tp_out
+        moe_reduce = create_operator(f"{self.layer_name}_moe_reduce", "moe_reduce",
+                                [cmb_out, topk_weights], list(self.outputs), {"axis":[-2]})
         if aq:
-            return [topk, gq, gateup, act, dq, down, moe_reduce]
-        return [topk, gateup, act, down, moe_reduce]
+            ops = [topk, unsqueeze, expand, gq, gateup, act, dq, down, moe_reduce]
+        else:
+            ops = [topk, unsqueeze, expand, gateup, act, down, moe_reduce]
+        if dispatch is not None:
+            ops.insert(3, dispatch)
+        if allreduce is not None:
+            ops.insert(-1, allreduce)
+        if combine is not None:
+            ops.insert(-1, combine)
+        return ops
     
 
 def _layers_dtype(meta) -> str:
@@ -425,18 +686,18 @@ def _wq(meta, name: str, dims, kind: str) -> WeightSpec:
     return w
 
 
-def _qkv_layer(meta, tp_size, li, expand, p):
+def _qkv_layer(meta, parallel, li, expand, p):
     h = meta.hidden_size
     n_out = meta.num_attention_heads + 2 * meta.num_key_value_heads
     qkv_dim = n_out * meta.head_dim
-    return LinearLayer(f"layer{li}_qkv" if expand else "layer0_qkv",
+    return QKVColumnParallelLinearLayer(f"layer{li}_qkv" if expand else "layer0_qkv",
                        [p("x_pre")], [p("qkv")], op_type="qkv_proj",
                        weight=_wq(meta, f"layer{li}_qkv.weight", [qkv_dim, h], "layers"),
-                       parallel=ParallelSpec(
-                           mode="column", out_per_card=qkv_dim // tp_size,
-                           num_heads_per_card=meta.num_attention_heads // tp_size,
-                           num_kv_heads_per_card=meta.num_key_value_heads // tp_size),
-                       attrs_extra=dict(mode="column", axis=0))
+                       parallel=parallel,
+                       attrs_extra={"num_attention_heads":meta.num_attention_heads,
+                                    "num_key_value_heads":meta.num_key_value_heads,
+                                    "head_dim":meta.head_dim
+                                    })
 
 
 # 命名契约（折叠 vs 展开，与 dump_dot/infershape/builder 断言兼容）：
@@ -450,7 +711,7 @@ def _stream(spec_name: str, li: int, expand: bool) -> str:
 
 
 @register_layer("dense")
-def _dense_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) -> DecodeLayerSpec:
+def _dense_decode_layer(meta: ModelMeta, parallel: "ParallelConfig", li: int, expand: bool) -> DecodeLayerSpec:
     h = meta.hidden_size
     ih = meta.intermediate_size
     mpe = meta.max_position_embeddings
@@ -462,7 +723,7 @@ def _dense_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) ->
         inp_pre_residual = _stream("y_attn_residual", li - 1, expand)
     layers = [
         NormLayer(f"norm_pre{li}" if expand else "norm_pre", [inp_pre], [p("x_pre")], hidden=h) if li == 0 else NormLayer(f"norm_pre{li}" if expand else "norm_pre", [inp_pre, inp_pre_residual], [p("x_pre"), p("x_pre_residual")], hidden=h),
-        _qkv_layer(meta, tp_size, li, expand, p),
+        _qkv_layer(meta, parallel, li, expand, p),
         _KernelLayer(f"layer{li}_qkv_split", "split",
                                          [p("qkv")], [p("q"), p("k"), p("v")],
                                          attrs={"axis":-1, "split_ratio":[meta.num_attention_heads/meta.num_key_value_heads, 1,1]}),
@@ -472,27 +733,24 @@ def _dense_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) ->
                        [p("q_o"), p("k_o"), p("v")], [p("ctx")],
                        impl="sdpa", num_heads=meta.num_attention_heads,
                        num_kv_heads=meta.num_key_value_heads, head_dim=meta.head_dim,
-                       parallel=ParallelSpec(
-                           mode="kv_heads",
-                           num_heads_per_card=meta.num_attention_heads // tp_size,
-                           num_kv_heads_per_card=meta.num_key_value_heads // tp_size)),
-        LinearLayer(f"layer{li}_o" if expand else "layer0_o_proj",
+                       parallel=parallel),
+        RowParallelLinearLayer(f"layer{li}_o" if expand else "layer0_o_proj",
                     [p("ctx")], [p("attn_out")], op_type="o_proj",
                     weight=_wq(meta, f"layer{li}_o.weight", [h, meta.num_attention_heads * meta.head_dim], "layers"),
-                    parallel=ParallelSpec(mode="row", axis=1)),
+                    parallel=parallel),
         NormLayer(f"layer{li}_norm_post" if expand else "layer0_norm_post",
                   [p("attn_out"), p("x_pre") if li == 0 else p("x_pre_residual")], [p("x_post"), p("y_attn_residual")], hidden=h),
-        LinearLayer(f"layer{li}_gateup" if expand else "layer0_gate_up",
+        ColumnParallelLinearLayer(f"layer{li}_gateup" if expand else "layer0_gate_up",
                             [p("x_post")], [p("gateup_out")], op_type="gateup_proj",
                             weight=_wq(meta, f"layer{li}_gateup.weight", [ih*2, h], "layers"),
-                            parallel=ParallelSpec(mode="column", axis=0)),
+                            parallel=parallel),
         _KernelLayer(f"layer{li}_activation", "silu_mul",
                                  [p("gateup_out")], [p("act")],
                                  attrs={}),
-        LinearLayer(f"layer{li}_down" if expand else "layer0_down",
+        RowParallelLinearLayer(f"layer{li}_down" if expand else "layer0_down",
                     [p("act")], [p("y_mlp")], op_type="down_proj",
                     weight=_wq(meta, f"layer{li}_down.weight", [h, ih], "layers"),
-                    parallel=ParallelSpec(mode="row", axis=1)),
+                    parallel=parallel),
     ]
     dl = DecodeLayerSpec(name=f"layer{li}" if expand else "layer0", depth=li,
                          layer_type="dense", num_layers=1 if expand else meta.num_hidden_layers)
@@ -502,7 +760,7 @@ def _dense_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) ->
 
 
 @register_layer("moe")
-def _moe_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) -> DecodeLayerSpec:
+def _moe_decode_layer(meta: ModelMeta, parallel: "ParallelConfig", li: int, expand: bool) -> DecodeLayerSpec:
     h = meta.hidden_size
     mi = meta.moe_intermediate_size or meta.intermediate_size
     mpe = meta.max_position_embeddings
@@ -515,7 +773,7 @@ def _moe_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) -> D
         inp_pre_residual = _stream("y_attn_residual", li - 1, expand)
     layers = [
         NormLayer(f"norm_pre{li}" if expand else "norm_pre", [inp_pre], [p("x_pre")], hidden=h) if li == 0 else NormLayer(f"norm_pre{li}" if expand else "norm_pre", [inp_pre, inp_pre_residual], [p("x_pre"), p("x_pre_residual")], hidden=h),
-        _qkv_layer(meta, tp_size, li, expand, p),
+        _qkv_layer(meta, parallel, li, expand, p),
         _KernelLayer(f"layer{li}_qkv_split", "split",
                                             [p("qkv")], [p("q"), p("k"), p("v")],
                                             attrs={"axis":-1, "split_ratio":[meta.num_attention_heads/meta.num_key_value_heads, 1,1]}),
@@ -526,17 +784,14 @@ def _moe_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) -> D
                         [p("q_o"), p("k_o"), p("v")], [p("ctx")],
                         impl="sdpa", num_heads=meta.num_attention_heads,
                         num_kv_heads=meta.num_key_value_heads, head_dim=meta.head_dim,
-                        parallel=ParallelSpec(
-                            mode="kv_heads",
-                            num_heads_per_card=meta.num_attention_heads // tp_size,
-                            num_kv_heads_per_card=meta.num_key_value_heads // tp_size)),
-        LinearLayer(f"layer{li}_o" if expand else "layer0_o_proj",
+                        parallel=parallel),
+        RowParallelLinearLayer(f"layer{li}_o" if expand else "layer0_o_proj",
                     [p("ctx")], [p("attn_out")], op_type="o_proj",
                     weight=_wq(meta, f"layer{li}_o.weight", [h, meta.num_attention_heads * meta.head_dim], kind="layers"),
-                    parallel=ParallelSpec(mode="row", axis=1)),
+                    parallel=parallel),
         NormLayer(f"layer{li}_norm_post" if expand else "layer0_norm_post",
                     [p("attn_out"), p("x_pre") if li == 0 else p("x_pre_residual")], [p("x_post"), p("y_attn_residual")], hidden=h),
-        LinearLayer(f"layer{li}_moe_router" if expand else "layer0_moe_router",
+        ReplicateLinearLayer(f"layer{li}_moe_router" if expand else "layer0_moe_router",
                             [p("x_post")], [p("routing")], op_type="matmul",
                             weight=_wq(meta, f"layer{li}_moe_router.weight", [n_experts, h], kind="layers"),
                             ),
@@ -549,8 +804,7 @@ def _moe_decode_layer(meta: ModelMeta, tp_size: int, li: int, expand: bool) -> D
                               weight=WeightSpec(f"layer{li}_moe.weight", [mi * n_experts, h],
                                                 dtype=_layers_dtype(meta)),
                               quant=meta.quant,
-                              parallel=ParallelSpec(mode="experts",
-                                                    out_per_card=n_experts // tp_size),
+                              parallel=parallel,
                               fused=True,
                               weight_kind="layers"),
     ]

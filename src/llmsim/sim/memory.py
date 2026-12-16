@@ -46,11 +46,7 @@ def compute_memory(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framewor
     if ws is None:
         raise ValueError("weight_stats missing: Graph.__post_init__ must generate "
                          "weight stats (or BaseArchProfile must carry analytic stats)")
-    if par.ep_enabled:
-        expt, nonexpt = ws.expert_share(dt)
-        weights_gb = (expt / ep + nonexpt / tp / pp) / 1e9
-    else:
-        weights_gb = ws.bytes_with_quant(dt) / tp / pp / 1e9
+    weights_gb = ws.bytes_with_quant(dt) / pp / 1e9
 
     max_model_len = fw.max_model_len or meta.max_position_embeddings
     beam = max(int(fw.sampling.beam_width), 1)

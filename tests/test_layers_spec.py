@@ -11,10 +11,12 @@ from llmsim.model.operators import _ops_dtype_for
 @pytest.mark.parametrize("layer,kernels,maps_to,op_types", [
     (VocabEmbeddingLayer("embed", ["in"], ["e"],
                          weight=WeightSpec("w", [100, 8])),
-     ["embedding"], ["io"], ["embedding"]),
+     ["embedding", "allreduce"], ["io", "communication"],
+     ["embedding", "allreduce"]),
     (ParallelLmLayer("lm_head", ["y"], ["l"],
                      weight=WeightSpec("w", [100, 8])),
-     ["index_array", "lm_head"], ["io", "matmul"], ["index_array", "lm_head"]),
+     ["index_array", "lm_head", "allgather"], ["io", "matmul", "communication"],
+     ["index_array", "lm_head", "allgather"]),
     (NormLayer("norm", ["x"], ["y"], hidden=8),
      ["rmsnorm"], ["norm"], ["rmsnorm"]),
     (RopeLayer("rotary", ["q"], ["r"], head_dim=8),
@@ -25,9 +27,11 @@ from llmsim.model.operators import _ops_dtype_for
     (MixtureOfExpertsLayer("moe", ["x", "rout"], ["y"], num_experts=8,
                            num_experts_per_tok=2, intermediate=64, hidden_size=8,
                            weight=WeightSpec("w", [64 * 8, 8])),
-     ["topk", "group_matmul", "silu_mul", "group_matmul", "moe_reduce"],
-     ["io", "io", "activation", "io", "io"],
-     ["topk", "moe_gateup", "silu_mul", "moe_down", "moe_reduce"]),
+     ["dispatch", "topk", "group_matmul", "silu_mul", "group_matmul",
+      "moe_reduce", "combine"],
+     ["communication", "io", "io", "activation", "io", "io", "communication"],
+     ["dispatch", "topk", "moe_gateup", "silu_mul", "moe_down",
+      "moe_reduce", "combine"]),
 ])
 def test_layer_maps_to_ops_dtype(layer, kernels, maps_to, op_types):
     ops = layer.op_specs()
@@ -59,15 +63,16 @@ def test_linear_layer_op_specs_expand():
 def test_vocab_embedding_layer():
     v = VocabEmbeddingLayer(name="embed", inputs=["input_ids"], outputs=["x_embed"],
                             weight=WeightSpec(name="w_emb", dims=[32000, 128]))
-    (o,) = v.op_specs()
-    assert o.op_type == "embedding"
+    o, ar = v.op_specs()
+    assert o.op_type == "embedding" and ar.kernel == "allreduce"
 
 def test_lm_head_maps_to_parallel_lm():
     lm = ParallelLmLayer(name="lm_head", inputs=["y_n"], outputs=["logits"],
                          weight=WeightSpec(name="w_lm", dims=[32000, 128]),
                          parallel=ParallelSpec(mode="column", out_per_card=16000))
-    idx, o = lm.op_specs()
+    idx, o, ag = lm.op_specs()
     assert idx.op_type == "index_array" and idx.inputs == ["y_n"]
+    assert ag.kernel == "allgather"
     assert idx.outputs == ["y_n_index_array"]
     assert o.op_type == "lm_head" and o.attrs["out_dim_per_card"] == 16000
     assert o.attrs["tp"] == "column"
@@ -96,9 +101,10 @@ def test_moe_layer_three_ops():
         weight=WeightSpec(name="w_experts", dims=[256 * 8, 128]),
         parallel=ParallelSpec(mode="experts", out_per_card=8),
         fused=True).op_specs()
-    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul",
-                                        "moe_down", "moe_reduce"]
-    assert ops[1].attrs["tp"] == "experts"
+    assert [o.op_type for o in ops] == ["dispatch", "topk", "moe_gateup",
+                                        "silu_mul", "moe_down", "moe_reduce",
+                                        "combine"]
+    assert ops[2].attrs["tp"] == "experts"
 
 def test_moe_layer_hidden_out_and_experts_per_card():
     ops = MixtureOfExpertsLayer(
@@ -107,13 +113,13 @@ def test_moe_layer_hidden_out_and_experts_per_card():
         weight=WeightSpec(name="w", dims=[256 * 8, 128]),
         parallel=ParallelSpec(mode="experts", out_per_card=4),
         fused=True).op_specs()
-    _tk, gateup, _act, down, _red = ops
+    _dsp, _tk, gateup, _act, down, _red, _cmb = ops
     assert gateup.attrs["hidden_out"] == 2 * 256       # 2*intermediate（gateup 输出宽）
     assert gateup.attrs["num_experts_per_card"] == 4
     assert down.attrs["num_experts_per_card"] == 4
 
 def test_moe_layer_default_experts_per_card_without_parallel():
-    _tk, gateup, _act, down, _red = MixtureOfExpertsLayer(
+    _dsp, _tk, gateup, _act, down, _red, _cmb = MixtureOfExpertsLayer(
         name="moe", inputs=["x", "routing"], outputs=["y"],
         num_experts=256, intermediate=2048, hidden_size=7168,
         weight=WeightSpec(name="w", dims=[2048 * 256, 7168]),
@@ -138,6 +144,8 @@ def test_decode_layer_and_model_assembly():
     ms.add_lm_head(ParallelLmLayer("lm_head", ["y2"], ["logits"],
                                    weight=WeightSpec("w", [100, 8])))
     names = [o.name for o in ms.operators]
-    # OperatorSpec.name = name + "_" + kernel（io/matmul/norm 归类后缀）
-    assert names == ["embed_io", "l0_qkv_matmul", "l0_norm_norm",
-                     "lm_head_index_array_io", "lm_head_matmul"]
+    # OperatorSpec.name = name + "_" + kernel（io/matmul/norm 归类后缀）；
+    # R29：embed row→allreduce、lm_head column→allgather
+    assert names == ["embed_io", "embed_allreduce",
+                     "l0_qkv_matmul", "l0_norm_norm",
+                     "lm_head_index_array_io", "lm_head_matmul", "lm_head_allgather"]

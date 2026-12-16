@@ -62,21 +62,6 @@ class WeightStats:
         # 否则（默认 bf16 回退）跟随运行时 quant 重算。
         return c.dtype if (c.fixed_dtype or c.explicit_dtype or c.dtype != "bf16") else quant
 
-    def expert_share(self, quant=None) -> tuple[float, float]:
-        """(expert_bytes, non_expert_bytes) for EP sharding; quant=None uses c.bytes."""
-        expert = non_expert = 0.0
-        for c in self.components:
-            if quant is None:
-                b = c.bytes
-            else:
-                dt = self._dtype_for(c, quant)
-                b = c.params * DTYPE_BYTES.get(dt, 2.0) + c.scale_bytes
-            if "expert" in c.name:
-                expert += b
-            else:
-                non_expert += b
-        return expert, non_expert
-
     def bytes_with_quant(self, quant: str) -> float:
         total = 0.0
         for c in self.components:

@@ -54,10 +54,10 @@ class DeepSeekProfile(ArchProfile):
             "hc_sinkhorn_iters": _int(config, "hc_sinkhorn_iters", default=0),
         }
 
-    def generic_model_spec(self, meta: ModelMeta, tp_size: int, expand: bool) -> ModelSpec:
+    def generic_model_spec(self, meta: ModelMeta, framework_config: "FrameworkConfig", expand: bool) -> ModelSpec:
         # R18：组装与权重承载在 layers.deepseek_layers（registry builders），
         # profile 只保留 family 语义（extract/kv/context 公式）。
-        return build_deepseek_spec(meta, tp_size, expand, profile=self)
+        return build_deepseek_spec(meta, framework_config, expand, profile=self)
 
     def kv_bytes_per_token(self, meta, dt: str, tp: int, pp: int = 1) -> float:
         kl = meta.kv_lora_rank or 0
