@@ -14,12 +14,14 @@ class SIMEngine:
         result = self.sim_worker.run_analysis()
         outdir = Path(self.outdir)
         outdir.mkdir(parents=True, exist_ok=True)
-        dump_json(self.sim_worker.archprofile_obj.graph, outdir, self.sim_worker.issues)
-        dump_dot(self.sim_worker.archprofile_obj.graph, outdir)
-        write_spec(outdir, self.sim_worker.archprofile_obj.graph,
-                   hardware=self.sim_worker.sc.hardware,
-                   sampling=self.sim_worker.sc.framework.sampling,
-                   parallel=self.sim_worker.sc.framework.parallel)
+        graph = self.sim_worker.archprofile_obj.graph
+        if graph is not None:
+            dump_json(graph, outdir, self.sim_worker.issues)
+            dump_dot(graph, outdir)
+            write_spec(outdir, graph,
+                       hardware=self.sim_worker.sc.hardware,
+                       sampling=self.sim_worker.sc.framework.sampling,
+                       parallel=self.sim_worker.sc.framework.parallel)
         dump_yaml(analysis_to_dict(result), outdir / "report.yaml")
         dump_json_path(analysis_to_dict(result), outdir / "report.json")
         (outdir / "report.txt").write_text(report_text(result))
@@ -30,9 +32,12 @@ class SIMEngine:
         return 0 if levels.get("error", 0) == 0 else 1
 
     def write_graph(self) -> int:
-        dump_json(self.sim_worker.archprofile_obj.graph, Path(self.outdir),
-                  self.sim_worker.issues)
-        dump_dot(self.sim_worker.archprofile_obj.graph, Path(self.outdir))
+        graph = self.sim_worker.archprofile_obj.graph
+        if graph is None:
+            print("[base] analytic profile has no structure graph; infershape N/A")
+            return 1
+        dump_json(graph, Path(self.outdir), self.sim_worker.issues)
+        dump_dot(graph, Path(self.outdir))
         return 0
         
     

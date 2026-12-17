@@ -18,14 +18,13 @@ class GenericProfile(ArchProfile):
         nkv = meta.num_key_value_heads // tp
         return 2.0 * meta.num_hidden_layers * nkv * meta.head_dim * DTYPE_BYTES[dt] / max(pp, 1)
 
-    def generic_model_spec(self, meta: ModelMeta, tp_size: int, expand: bool) -> ModelSpec:
+    def generic_model_spec(self, meta: ModelMeta, framework_config: "FrameworkConfig", expand: bool) -> ModelSpec:
         ms = ModelSpec(id=self.meta.architecture or "", architecture=meta.architecture or "",
                     config_path=meta.config_path or "")
         ms.add_embed(VocabEmbeddingLayer("embed", ["input_ids"], ["x_embed"],
                                         weight=WeightSpec("embed.weight",
                                                         [meta.vocab_size, meta.hidden_size]),
-                                        parallel=ParallelSpec(mode="row",
-                                                                out_per_card=meta.vocab_size // tp_size)))
+                                        parallel=framework_config.parallel))
         n = meta.num_hidden_layers if expand else 1
         dense_b = _layer_registry.builder("dense")
         moe_b = _layer_registry.builder("moe")
@@ -34,19 +33,19 @@ class GenericProfile(ArchProfile):
             if expand:
                 for li in range(n):
                     ms.add_decode_layer(
-                        (dense_b if li < n_dense else moe_b)(meta, tp_size, li, True))
+                        (dense_b if li < n_dense else moe_b)(meta, framework_config.parallel, li, True))
             elif n_dense:
-                dl = dense_b(meta, tp_size, 0, expand)
+                dl = dense_b(meta, framework_config.parallel, 0, expand)
                 dl.num_layers = n_dense
                 ms.add_decode_layer(dl)
-                dl = moe_b(meta, tp_size, n_dense, expand)
+                dl = moe_b(meta, framework_config.parallel, n_dense, expand)
                 dl.num_layers = meta.num_hidden_layers - n_dense
                 ms.add_decode_layer(dl)
             else:
-                ms.add_decode_layer(moe_b(meta, tp_size, 0, expand))
+                ms.add_decode_layer(moe_b(meta, framework_config.parallel, 0, expand))
         else:
             for li in range(n):
-                ms.add_decode_layer(dense_b(meta, tp_size, li, expand))
+                ms.add_decode_layer(dense_b(meta, framework_config.parallel, li, expand))
         tail = _stream("y_mlp", n - 1, expand) if expand else "y_mlp"
         tail_residual = _stream("y_attn_residual", n - 1, expand) if expand else "y_attn_residual"
         ms.add_lm_head([
@@ -54,8 +53,7 @@ class GenericProfile(ArchProfile):
             ParallelLmLayer("lm_head", ["y_n"], ["logits"],
                             weight=WeightSpec("lm_head.weight",
                                             [meta.vocab_size, meta.hidden_size]),
-                            parallel=ParallelSpec(mode="column",
-                                                out_per_card=meta.vocab_size // tp_size)),
+                            parallel=framework_config.parallel),
             LayerSpec("softmax", ["logits"], ["probs"], kernel="softmax"),
         ])
         return ms
@@ -70,8 +68,8 @@ class GLMProfile(GenericProfile):
     """
     family = "glm5"
 
-    def generic_model_spec(self, meta: ModelMeta, tp_size: int, expand: bool) -> ModelSpec:
-        ms = super().generic_model_spec(meta, tp_size, expand)
+    def generic_model_spec(self, meta: ModelMeta, framework_config: "FrameworkConfig", expand: bool) -> ModelSpec:
+        ms = super().generic_model_spec(meta, framework_config, expand)
         n_mtp = meta.num_nextn_predict_layers
         if n_mtp:
             h = meta.hidden_size

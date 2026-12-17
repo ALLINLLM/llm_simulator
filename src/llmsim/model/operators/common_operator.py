@@ -1,6 +1,7 @@
 from __future__ import annotations
 from functools import reduce
 import copy
+import math
 
 from .base_operator import OperatorSpec
 from ...comm.quant import DTYPE_BYTES
@@ -32,7 +33,8 @@ class MoEOp(OperatorSpec):
 
     def infer_shapes(self, in_shapes):
         topk = self.attrs.get("topk", -1)
-        assert len(in_shapes) == 2, f"MoEOp ops only support in_shapes two tensor!"
+        # hash_moe_router 携带 tid2eid 查表：2-3 输入（routing[, input_ids[, tid2eid]]）
+        assert len(in_shapes) in (2, 3), f"MoEOp ops only support in_shapes 2-3 tensor!"
         results = copy.deepcopy(in_shapes[0])
         results[-1] = results[-1] if topk==-1 else topk
         return [results, results] # value, idx
@@ -50,8 +52,11 @@ class QuantOp(OperatorSpec):
 
     def infer_shapes(self, in_shapes):
         a = list(in_shapes[0])
-        group_wise = self.attrs.get("group_wise",1)
-        return [list(a), [*a[:-1], a[-1]//group_wise]]
+        # group_wise = 量化 block 大小（如 128）→ scale 按 K/block 分组；
+        # 缺省（未绑定 block）→ per-token 标量 scale
+        group_wise = self.attrs.get("group_wise")
+        scale_shape = a[-1] // int(group_wise) if group_wise else 1
+        return [list(a), [*a[:-1], scale_shape]]
 
     def infer_flops(self, in_shapes, ctx=None):
         return 0
@@ -141,6 +146,17 @@ class IoOp(OperatorSpec):
                 if sub_axis[-1] < 0:
                     sub_axis = [dim + v for v in sub_axis]
                 assert dims > sub_axis[-1], f"axis set error, please set again!"
+                # update dim
+                assert len(sub_axis) == 1 or len(sub_shape) == 1 and (-1 not in sub_axis), f"sub_axis:{sub_axis} and sub_shape:{sub_shape} set error, not support two inputs more than 2 dims and sub_axis existing -1, please set again!"
+                if sub_shape.count(-1)==1:
+                    ori_dim = results[sub_axis[0]] if len(sub_axis) == 1 else reduce(lambda x,y:results[x]*results[y], sub_axis)
+                    reduce_sub_shape = reduce(lambda x,y:x*y, sub_shape)
+                    indice = list(sub_shape).index(-1)
+                    sub_shape[indice] = math.ceil(ori_dim/(-reduce_sub_shape))
+                    
+                elif -1 in sub_shape:
+                    raise RuntimeError(f"sub_shape:{sub_shape} -1 dim must less than 2")
+                    
                 results[sub_axis[0]:sub_axis[-1]+1]=sub_shape
             return [results]
         if op == "transpose":
@@ -162,6 +178,13 @@ class IoOp(OperatorSpec):
             results = copy.deepcopy(a)
             results[-1] = results[-1] if topk==-1 else topk
             return [results, results] # value, idx
+        if op == "hash_moe_router":
+            # token-id 查表路由：输出 (topk_weights, topk_ids) 同形 [.., topk]
+            topk = self.attrs.get("num_experts_per_tok", -1)
+            results = copy.deepcopy(a)
+            if results and results[-1] and topk != -1:
+                results[-1] = topk
+            return [results, results]
         if op == "csum":
             # 压缩 token 的累积位置索引：seq 维按压缩率收缩
             ratio = int(self.attrs.get("ratio") or 1)

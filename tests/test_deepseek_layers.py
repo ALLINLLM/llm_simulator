@@ -101,9 +101,12 @@ def test_v32_indexer_component():
     assert idx.params > 0
 
 
-def test_v4_has_no_router_component():
+def test_v4_router_component_present():
+    """V4 路由改为 LinearLayer（h·E）；tid2eid 查找表为 buffer 不计入。"""
     ws = spec_stats(extract_model_meta(V4))
-    assert "router" not in {c.name for c in ws.components}
+    router = next(c for c in ws.components if c.name == "router")
+    assert router.params > 0
+    assert "tid2eid" not in {c.name for c in ws.components}
 
 
 def test_mla_absorb_kv_path():
@@ -114,7 +117,10 @@ def test_mla_absorb_kv_path():
     # fp8 下 absorb 层为 [quant, quant_matmul] 对；折叠 = mla_dense + mla_moe
     # 两个 spec 各含 absorb_k/absorb_v（同名折叠）→ 4 个 quant_matmul
     absorbs = [o for o in g.operators if o.op_type == "bmm" and o.kernel == "quant_matmul"]
-    assert {o.name.split("_quant")[0] for o in absorbs} == {"absorb_k", "absorb_v"}
+    # 折叠两 spec（dense=_l0 / moe=_l1）各含 absorb_k/absorb_v → 4 个 quant_matmul
+    assert {o.name for o in absorbs} == \
+        {"absorb_k_l0_quant_matmul", "absorb_v_l0_quant_matmul",
+         "absorb_k_l1_quant_matmul", "absorb_v_l1_quant_matmul"}
     assert len(absorbs) == 4
     issues = infer_shapes(g, batch=2, seq=16)
     assert [i for i in issues if i.level == "error"] == []

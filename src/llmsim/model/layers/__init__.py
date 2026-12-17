@@ -1,12 +1,14 @@
 from .base_layer import (
-    AttentionLayer, LayerSpec, LinearLayer, MixtureOfExpertsLayer, NormLayer,
+    AttentionLayer, LayerSpec,
+    BaseLinearLayer, ReplicateLinearLayer, ColumnParallelLinearLayer, RowParallelLinearLayer,
+    MixtureOfExpertsLayer, NormLayer,
     ParallelLmLayer, ParallelSpec, RopeLayer, VocabEmbeddingLayer, WeightSpec,
     DecodeLayerSpec, _KernelLayer,
     _stream,
 )
 
 __all__ = [
-    "AttentionLayer", "LayerSpec", "LinearLayer",
+    "AttentionLayer", "LayerSpec", "BaseLinearLayer", "ReplicateLinearLayer", "ColumnParallelLinearLayer", "RowParallelLinearLayer",
     "MixtureOfExpertsLayer", "NormLayer", "ParallelLmLayer",
     "ParallelSpec", "RopeLayer", "VocabEmbeddingLayer", "WeightSpec",
     "DecodeLayerSpec", "_KernelLayer",

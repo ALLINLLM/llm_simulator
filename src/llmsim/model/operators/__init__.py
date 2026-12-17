@@ -26,6 +26,11 @@ from .matrix_operator import (
     AttentionOp,
 )
 
+from .communication_operator import (
+    AllReduceOp, AllGatherOp, SendOp, ReceiveOp,
+    DispatchOp, CombineOp, ReduceScatterOp,
+)
+
 
 
 

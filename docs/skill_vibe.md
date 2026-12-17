@@ -32,3 +32,6 @@
         topk_weights = f"{self.name}_moe_topk_weights"
         topk = create_operator(f"{self.name}_moe_topk", "topk",
                                          [self.inputs[1]], [topk_weights, topk_ids], attrs)内容，先对专家选择；
+
+28、在现有的基础上增加一个baseArchProfile，支持通用的model评估，不需要再进行模型结构搭建；
+29、修复并行策略tp， pp, sp, cp(pcp,dcp), ep，dp并行方式，嵌入到layer类中，进行权重切分，和在对应layer类中插入对应的通信算子(allreduce, allgather,send,receiv,dispatch,combind,reducescatter)，并且把所有的通信算子集中到communication_operator.py文件中管理；

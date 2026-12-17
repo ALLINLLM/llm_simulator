@@ -10,8 +10,8 @@ cpu:
   us_per_token_cpu: 1.0
 framework:
   name: vllm
-  tp_size: 1
-  pp_size: 1
+  tp_size: 4
+  pp_size: 4
   batch:
     num_requests: 100
     max_num_seqs: 64

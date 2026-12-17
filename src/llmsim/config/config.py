@@ -56,11 +56,11 @@ class ParallelConfig:
 
     @property
     def world_size(self) -> int:
-        return self.tp_size * self.pp_size * self.cp_size
+        return self.tp_size * self.cp_size
 
     @property
     def total_cards(self) -> int:
-        return self.world_size * self.dp_size   # dp replicates the whole model
+        return self.world_size * self.pp_size   # dp replicates the whole model
 
     @property
     def ep_enabled(self) -> bool:

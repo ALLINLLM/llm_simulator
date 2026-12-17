@@ -46,7 +46,7 @@ def test_manual_spec_assembly():
     dl = DecodeLayerSpec(name="layer0")
     ms.add_decode_layer(dl)
     g = Graph(meta=meta(), spec=ms)
-    assert len(g.operators) == 1
+    assert len(g.operators) == 2   # embedding + allreduce（R29 row 并行）
     assert g.operators[0].op_type == "embedding"
 
 def test_spec_module_removed():

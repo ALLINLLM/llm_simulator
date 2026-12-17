@@ -21,12 +21,12 @@ def _set_shape(g: Graph, name: str, shape: list) -> None:
     t.shape = [int(d) for d in shape]
 
 
-def _tensor_shape(g: Graph, name: str, batch: int, seq: int) -> list:
+def _tensor_shape(g: Graph, name: str, batch: int, seq: int, issues: list[ValidationIssue]=None) -> list:
     t = g.tensors.get(name)
     if t.shape not in ([], None):
         return t.shape
     else:
-        raise RuntimeError(f"current t:{t} not get relative shape info!")
+        raise RuntimeError(f"current t:{t} not get relative shape info!, issues error: {issues}")
 
 
 def _arity_check(op) -> list[ValidationIssue]:
@@ -74,7 +74,7 @@ def infer_shapes(g: Graph, *, batch: int = 1, seq: int = 512) -> list[Validation
             issues += ar
             _touch_outputs(g, op)
             continue
-        in_shapes = [_tensor_shape(g, n, batch, seq) for n in op.inputs]
+        in_shapes = [_tensor_shape(g, n, batch, seq, issues) for n in op.inputs]
         try:
             out_shapes = op.infer_shapes(in_shapes)
         except Exception as exc:  # noqa: BLE001
@@ -119,10 +119,6 @@ def _op_flops(op, in_shapes, tokens, kv_len, tp: int, ep: int, expanded: bool) -
     f = op.infer_flops(in_shapes, ctx={"tokens": tokens, "kv_len": kv_len})
     if not expanded:
         f *= int(op.attrs.get("num_layers") or 1)
-    if op.ops_dtype == "moe":
-        f /= ep
-    elif str(op.attrs.get("tp") or "") != "row":
-        f /= tp
     return float(f)
 
 
@@ -196,7 +192,7 @@ def run_validation(g: Graph) -> list[ValidationIssue]:
                               f"output '{out_name}' unresolved"))
         # 形状一致性（强校验）：已落位 shape 与算子重算 shape 不符 → error
         try:
-            in_shapes = [_tensor_shape(g, n, 1, 1) for n in op.inputs]
+            in_shapes = [_tensor_shape(g, n, 1, 1, issues) for n in op.inputs]
         except RuntimeError:
             continue
         try:

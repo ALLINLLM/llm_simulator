@@ -2,7 +2,9 @@ model: "examples/models/deepseek-v3"
 backend: h200
 framework:
   name: vllm
-  tp_size: 1
+  tp_size: 8
+  ep_size: 8
+  pp_size: 4
   quant: fp8
   batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
 infer: {input_tokens: 2048, output_tokens: 512}

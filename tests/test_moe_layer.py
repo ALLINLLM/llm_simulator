@@ -41,16 +41,26 @@ def test_shared_experts_fused_not_double_counted():
 
 
 def test_op_specs_selects_experts_first():
-    """R27：先对专家选择（topk），再走 gateup/silu/down。"""
+    """R27：先对专家选择（topk），再走分组专家计算；fp8 权重自动插 quant 对。"""
     ops = layer().op_specs()
-    assert [o.op_type for o in ops] == ["topk", "moe_gateup", "silu_mul", "moe_down"]
-    tk, g, _act, d = ops
+    assert [o.op_type for o in ops] == ["dispatch", "topk", "act_quant",
+                                        "moe_gateup", "silu_mul", "act_quant",
+                                        "moe_down", "moe_reduce", "combine"]
+    dsp, tk, gq_x, gq, _act, dq_x, down, _red, cmb = ops
+    assert dsp.inputs == ["x"] and dsp.outputs == ["x_dispatched"]
+    assert cmb.inputs == ["y"] and cmb.outputs == ["y"]
     assert tk.inputs == ["routing"]
     assert tk.outputs == ["moe_moe_topk_weights", "moe_moe_topk_ids"]
-    assert g.inputs == ["x", "moe.w13.weight"]
-    assert d.outputs == ["y"]
-    assert g.attrs["weight_dtype"] == "fp8" and d.attrs["weight_dtype"] == "fp8"
-    assert g.attrs["topk"] == 2 and d.attrs["topk"] == 2
+    assert gq.kernel == "quant_group_matmul"
+    assert gq.inputs == ["moe_gateup_x_quant", "moe_gateup_x_scale",
+                         "moe.w13.weight", "moe.w13.weight_scale",
+                         "moe_moe_topk_ids"]
+    assert down.inputs == ["moe_down_x_quant", "moe_down_x_scale",
+                         "moe.w2.weight", "moe.w2.weight_scale",
+                         "moe_moe_topk_ids"]
+    assert down.outputs == ["moe_moe_down_output"]
+    assert gq.attrs["weight_dtype"] == "fp8" and down.attrs["weight_dtype"] == "fp8"
+    assert gq.attrs["topk"] == 2 and down.attrs["topk"] == 2
 
 
 def test_scale_bound_on_weights_with_quant():
