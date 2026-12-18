@@ -42,8 +42,9 @@ def test_vllm_context_data_parallel():
     plan = gen_deploy("/models/m", meta(), fw)
     assert "--context-parallel-size 4" in plan.command
     assert "--data-parallel-size 2" in plan.command
-    assert any("world_size=32" in n for n in plan.notes)       # tp*pp*cp
-    assert any("total_cards=64" in n for n in plan.notes)      # dp * world
+    assert any("world_size=32" in n for n in plan.notes)       # tp*cp（pp=1）
+    # DP 是整模型副本，不计入 total_cards（config.py ParallelConfig 权威口径）
+    assert any("total_cards=32" in n for n in plan.notes)      # world * pp
 
 def test_vllm_expert_parallel():
     fw = FrameworkConfig(framework="vllm", tp_size=8, ep_size=8)

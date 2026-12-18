@@ -1,3 +1,8 @@
+"""逐元素/路由类算子：norm、moe 路由、在线量化、激活、rope 与 io 杂项。
+
+共性：无矩阵乘，FLOPs 计 0 或按每 token 元素数线性计（如 norm 的
+2·per·tokens，读一遍加一遍）；MoE 专家计算不在此处（由 group_matmul
+承载），路由/查表类算子只搬运数据。"""
 from __future__ import annotations
 from functools import reduce
 import copy
@@ -8,11 +13,17 @@ from ...comm.quant import DTYPE_BYTES
 
 
 class NormOp(OperatorSpec):
+    """rmsnorm/layernorm：形状原样；FLOPs = 2·per·tokens。
+
+    per 为每 token 归一化元素数（对 4-D mhc multiset 输入先除 hidden 维 s）；
+    ×2 对应均方差统计（sum x²）与仿射变换（x̂·g）两次逐元素遍历。"""
     kernel: str = "norm"
     def infer_shapes(self, in_shapes):
         return list(in_shapes[:len(self.outputs)])
 
     def infer_flops(self, in_shapes, ctx=None):
+        """decode 阶段 tokens 取 ctx（1/step），否则按输入 seq 维——归一化
+        是逐 token 操作，计算量只随 token 数线性增长。"""
         a = in_shapes[0]
         if not a:
             return 0
@@ -32,6 +43,7 @@ class MoEOp(OperatorSpec):
     kernel: str = "moe"
 
     def infer_shapes(self, in_shapes):
+        """路由 softmax+topk：输出 (topk_weights, topk_ids) 同形 [.., topk]。"""
         topk = self.attrs.get("topk", -1)
         # hash_moe_router 携带 tid2eid 查表：2-3 输入（routing[, input_ids[, tid2eid]]）
         assert len(in_shapes) in (2, 3), f"MoEOp ops only support in_shapes 2-3 tensor!"
@@ -40,6 +52,7 @@ class MoEOp(OperatorSpec):
         return [results, results] # value, idx
 
     def infer_flops(self, in_shapes, ctx=None):
+        # 路由仅 softmax/topk/查表，量级远小于专家 GEMM，建模上忽略
         return 0
 
 
@@ -59,6 +72,7 @@ class QuantOp(OperatorSpec):
         return [list(a), [*a[:-1], scale_shape]]
 
     def infer_flops(self, in_shapes, ctx=None):
+        # 量化是纯访存操作（amax 统计 + cast），计算量可忽略
         return 0
 
 
@@ -66,6 +80,7 @@ class ActivationOp(OperatorSpec):
     """gelu/attn_sink…：原样；silu_mul：末维减半；residual_add：取输入 1。"""
     kernel: str = "activation"
     def infer_shapes(self, in_shapes):
+        """逐 op_type 推形状；FLOPs 计 0（激活/逐元素加的算力远小于 GEMM）。"""
         if self.op_type == "silu_mul":
             a = in_shapes[0]
             result = copy.deepcopy(a)
@@ -82,15 +97,22 @@ class ActivationOp(OperatorSpec):
 class RotaryEmbeddingOp(OperatorSpec):
     kernel: str = "rope"
     """rotary"""
+    # 注：docstring 跟在 kernel 赋值后为普通字符串而非真实 docstring，保持原样不动
     def infer_shapes(self, in_shapes):
+        """rope 恒为多输入（q/k[/cos/sin]…）：跳过 inputs[0] 的 hidden 状态，
+        只对 q/k 各输出逐一套用形状。"""
         return list(in_shapes[1:len(self.outputs)+1])
 
     def infer_flops(self, in_shapes, ctx=None):
+        # 旋转为逐元素三角运算，算力可忽略
         return 0
-    
+
     def infer_memory(self, in_shapes: list[list[int]], in_dtypes: list[str],
                          out_shapes: list[list[int]], out_dtypes: list[str]) -> int:
-        """访存量（R19）：读入+写出字节；带权重的子类并入 attrs weight_dims×weight_dtype。"""
+        """访存量（R19）：读入+写出字节；带权重的子类并入 attrs weight_dims×weight_dtype。
+
+        rope 特例：读侧只计 q/k/cos-sin（inputs[:3]），另并入旋转表权重
+        （b·s × head_dim，rope 表随序列长度增长）。"""
         super().infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)
         total = 0.0
         for shp, dt in zip(in_shapes[:3], in_dtypes[:3]):
@@ -113,13 +135,17 @@ class IoOp(OperatorSpec):
         "split", "reshape", "transpose", "unsqueeze", "squeeze", "expand"
     ]
     def infer_shapes(self, in_shapes):
+        """逐 op_type 推形状：embedding 查表、split 按比例切、reshape 支持 -1
+        自适应维、concat 沿轴求和；未覆盖的 op_type 原样透传首输入。"""
         a = in_shapes[0]
         b, s = self._b_s(in_shapes)
         op = self.op_type
         if op == "embedding":
+            # embedding 查表：词表张量在 inputs[1]，输出仅按 (b, s) 展开到 hidden
             hidden = in_shapes[1][-1]
             return [[b, s, hidden]]
         if op == "index_array":
+            # 按索引数组重排：不搬数据，仅将 attrs 指定轴替换为索引表长度
             attr_axis = self.attrs.get("axis", [])
             lens = len(a)
             axis = [ax+lens if ax < 0 else ax for ax in attr_axis]
@@ -135,6 +161,8 @@ class IoOp(OperatorSpec):
                 axis += len(in_shapes[0])
             split_ratio = self.attrs.get("split_ratio", [1])
             axis_sum = reduce(lambda x,y:x+y, split_ratio)
+            # 按比例切分（qkv 按 2:1:1 之类）：各份取 floor(axis*r/sum)，
+            # 建模口径不做余数补偿，总元数可能差 1-2
             results = [a[:axis] + [int((a[axis]*r)/axis_sum)] + a[axis+1:] for r in split_ratio]
             return results
         if op == "reshape":
@@ -149,6 +177,7 @@ class IoOp(OperatorSpec):
                 # update dim
                 assert len(sub_axis) == 1 or len(sub_shape) == 1 and (-1 not in sub_axis), f"sub_axis:{sub_axis} and sub_shape:{sub_shape} set error, not support two inputs more than 2 dims and sub_axis existing -1, please set again!"
                 if sub_shape.count(-1)==1:
+                    # -1 自适应维：先合并原轴积，再整除回推目标维
                     ori_dim = results[sub_axis[0]] if len(sub_axis) == 1 else reduce(lambda x,y:results[x]*results[y], sub_axis)
                     reduce_sub_shape = reduce(lambda x,y:x*y, sub_shape)
                     indice = list(sub_shape).index(-1)
@@ -179,6 +208,7 @@ class IoOp(OperatorSpec):
             results[-1] = results[-1] if topk==-1 else topk
             return [results, results] # value, idx
         if op == "hash_moe_router":
+            # token-id 查表路由（tid2eid）：输出同 topk——(topk_weights, topk_ids)
             # token-id 查表路由：输出 (topk_weights, topk_ids) 同形 [.., topk]
             topk = self.attrs.get("num_experts_per_tok", -1)
             results = copy.deepcopy(a)
@@ -193,6 +223,8 @@ class IoOp(OperatorSpec):
                 results[1] = max(1, int(results[1]) // ratio)
             return [results]
         if op in ["reduce","moe_reduce"]:
+            # moe_reduce：沿 topk 轴加权归约专家输出，被归约轴消失；
+            # 校验 inputs[1]（topk_ids）末维 = inputs[0] 归约轴长度
             attr_axis = self.attrs.get("axis", [])
             lens = len(a)
             axis = [ax+lens if ax < 0 else ax for ax in attr_axis]
@@ -240,6 +272,8 @@ class IoOp(OperatorSpec):
     
     def infer_memory(self, in_shapes: list[list[int]], in_dtypes: list[str],
                              out_shapes: list[list[int]], out_dtypes: list[str]) -> int:
+        """视图类算子（zero_memory_kernel）零访存：reshape/transpose 等只是
+        元数据变换，实际不搬数据。"""
         op = self.op_type
         if op in self.zero_memory_kernel:
             return 0

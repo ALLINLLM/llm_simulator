@@ -95,12 +95,17 @@ def test_estimate_flops_prefill_and_decode():
 
 
 def test_estimate_flops_tp_ep_scaling():
+    """dense/lm ÷tp、attention ÷tp；experts ÷ep（ep==1 时随 MoE 层内 TP 切分）。"""
     p = profile(GLM_MOE)
     serial = p.estimate_flops(64, tp=1, ep=1)
     tp8 = p.estimate_flops(64, tp=8, ep=1)
     assert tp8 < serial
+    assert tp8 == pytest.approx(serial / 8)   # 全部份额 ÷tp
     ep8 = p.estimate_flops(64, tp=8, ep=8)
-    assert ep8 < tp8                      # experts 份额 ÷ep
+    assert ep8 == pytest.approx(tp8)          # experts ÷ep=8 与 ÷tp=8（回退）等价
+    ep_only = p.estimate_flops(64, tp=1, ep=8)
+    assert ep_only < serial                   # experts ÷ep，dense/attn 不切分
+    assert ep_only > tp8                      # dense/attn 仍全量，仅 experts ÷8
 
 
 def test_compute_memory_and_estimate_work_without_graph():

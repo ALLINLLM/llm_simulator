@@ -1,3 +1,9 @@
+"""generic 通用 profile：标准 GQA + dense/MoE FFN 的参数化装配。
+
+不绑定特定模型家族，用 generic dense/moe builder 按 meta 超参搭建
+embed → decode layers → norm + lm_head 的标准 transformer spec；
+未匹配任何专用 profile 的模型（registry 兜底正则）都走这里。
+"""
 from __future__ import annotations
 
 from ...comm.quant import DTYPE_BYTES
@@ -12,13 +18,26 @@ from .base import ArchProfile
 
 
 class GenericProfile(ArchProfile):
+    """标准 transformer（GQA 注意力 + dense/MoE FFN）的通用装配 profile。
+
+    层结构由 registry 里的 generic dense/moe builder 决定；折叠模式
+    （expand=False）下同结构层合并为一个 DecodeLayerSpec（num_layers>1），
+    展开模式下逐层实例化以获得 per-layer 计算图。
+    """
+
     family = "generic"
 
     def kv_bytes_per_token(self, meta, dt: str, tp: int, pp: int = 1) -> float:
+        """标准 GQA KV 公式：每层 2（K+V）× nkv/tp × head_dim 字节/token。
+
+        KV 头按 TP 切分（每 rank 只存 nkv/tp 个头），PP 只在持有 stage
+        计一次，故除以 pp。
+        """
         nkv = meta.num_key_value_heads // tp
         return 2.0 * meta.num_hidden_layers * nkv * meta.head_dim * DTYPE_BYTES[dt] / max(pp, 1)
 
     def generic_model_spec(self, meta: ModelMeta, framework_config: "FrameworkConfig", expand: bool) -> ModelSpec:
+        """装配 embed + decode 层（dense 前缀/MoE 或全 dense）+ lm_head 尾部。"""
         ms = ModelSpec(id=self.meta.architecture or "", architecture=meta.architecture or "",
                     config_path=meta.config_path or "")
         ms.add_embed(VocabEmbeddingLayer("embed", ["input_ids"], ["x_embed"],
@@ -29,6 +48,7 @@ class GenericProfile(ArchProfile):
         dense_b = _layer_registry.builder("dense")
         moe_b = _layer_registry.builder("moe")
         if meta.is_moe:
+            # MoE：前 first_k_dense_replace 层 dense，其余层用 moe builder
             n_dense = meta.first_k_dense_replace or 0
             if expand:
                 for li in range(n):

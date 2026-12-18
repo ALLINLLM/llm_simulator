@@ -41,9 +41,10 @@ def test_invalid_framework_raises():
 from llmsim.config.config import ParallelConfig, HardwareConfig, SamplingConfig
 
 def test_parallel_config_world_size():
-    p = ParallelConfig(tp_size=2, pp_size=1, dp_size=2, cp_size=2)
-    assert p.world_size == 4            # tp*pp*cp (sp folded into tp)
-    assert p.total_cards == 8           # dp * world
+    """world = tp×cp（单副本切分卡数）；total_cards = world×pp，DP 是整模型副本不进 total_cards。"""
+    p = ParallelConfig(tp_size=2, pp_size=2, dp_size=2, cp_size=2)
+    assert p.world_size == 4            # tp*cp (sp folded into tp)
+    assert p.total_cards == 8           # world*pp (dp 不计入)
     assert p.sp_size == p.tp_size == 2  # SP == TP (vLLM)
     assert ParallelConfig().world_size == 1
 

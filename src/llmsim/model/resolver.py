@@ -1,3 +1,9 @@
+"""模型路径解析：本地目录 → HuggingFace → ModelScope 依次兜底。
+
+建模只需要 config.json（架构超参 + quantization_config），远端源仅下载该
+文件、不拉全量权重；依赖包缺失抛 OptionalDependencyError，未命中返回 None
+交由下一来源继续。
+"""
 from __future__ import annotations
 
 import json
@@ -16,6 +22,7 @@ class ModelResolveError(RuntimeError):
 
 @dataclass
 class ResolvedModel:
+    """解析结果：来源标签 + 含 config.json 的目录 + 已加载的配置字典。"""
     source: str
     model_id: str
     model_dir: Path
@@ -34,6 +41,8 @@ def _load_config_json(path: Path) -> dict:
 
 
 def _local_candidates(model: str) -> list[Path]:
+    """本地路径 → 可能含 config.json 的目录列表（支持目录、config.json 文件
+    与目录递归查找三种形态）。"""
     p = Path(model)
     out: list[Path] = []
     if p.is_file() and p.name == CONFIG_NAME:
@@ -57,6 +66,7 @@ def _resolve_local(model: str) -> ResolvedModel | None:
 
 
 def _resolve_huggingface(model: str, cache_dir: Path | None) -> ResolvedModel | None:
+    """HF Hub 仅下载 config.json；repo 不存在或为 gated 时返回 None（交兜底源）。"""
     try:
         from huggingface_hub import hf_hub_download  # type: ignore
         from huggingface_hub.utils import GatedRepoError, RepositoryNotFoundError  # type: ignore
@@ -76,6 +86,8 @@ def _resolve_huggingface(model: str, cache_dir: Path | None) -> ResolvedModel | 
 
 
 def _resolve_modelscope(model: str, cache_dir: Path | None) -> ResolvedModel | None:
+    """ModelScope 快照下载 allow_file_pattern 限定为 config.json；
+    repo 不存在返回 None，其余异常统一包为 ModelResolveError。"""
     try:
         from modelscope import snapshot_download  # type: ignore
     except ImportError as e:
@@ -97,6 +109,12 @@ def _resolve_modelscope(model: str, cache_dir: Path | None) -> ResolvedModel | N
 def resolve_model(model: str, *, sources: tuple = ("local", "huggingface", "modelscope"),
                   cache_dir: str | Path | None = None,
                   config_only: bool = True) -> ResolvedModel:
+    """按 sources 顺序逐源解析，返回首个命中结果；全部未命中抛 ModelResolveError。
+
+    每个源只取 config.json（hf_hub_download(filename=CONFIG_NAME) /
+    snapshot_download(allow_file_pattern=CONFIG_NAME) 硬编码），单源下载/读取
+    失败记录后继续尝试下一源，缺可选依赖则直接抛出。
+    """
     cache = Path(cache_dir) if cache_dir else None
     handlers = {
         "local": lambda: _resolve_local(model),
@@ -120,4 +138,5 @@ def resolve_model(model: str, *, sources: tuple = ("local", "huggingface", "mode
 
 
 def load_meta(resolved: ResolvedModel) -> ModelMeta:
+    """解析结果 → ModelMeta（extract_model_meta 的薄封装）。"""
     return extract_model_meta(resolved.config, config_path=str(resolved.config_path))

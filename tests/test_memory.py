@@ -43,9 +43,13 @@ def test_weights_scale():
 
 
 def test_tp_pp_split_weights_kv():
-    p = profile()
-    m1, m4 = mem(p, FrameworkConfig(tp_size=1)), mem(p, FrameworkConfig(tp_size=4))
+    # 图驱动路径的 TP 切分在建图时生效（spec 权重已是每卡口径），因此 tp=4
+    # 必须用 tp=4 建图（与引擎按 fw 并行度建图的契约一致），不能复用 tp=1 的
+    # profile；PP 摊分在 memory 侧生效，可复用同一 profile。
+    m1 = mem(profile(), FrameworkConfig(tp_size=1))
+    m4 = mem(make_profile(profile().meta, tp_size=4), FrameworkConfig(tp_size=4))
     assert m4.weights_gb < m1.weights_gb and m4.kv_cache_gb < m1.kv_cache_gb
+    p = profile()
     a, b = mem(p, FrameworkConfig(pp_size=1)), mem(p, FrameworkConfig(pp_size=2))
     assert b.weights_gb < a.weights_gb and b.kv_cache_gb < a.kv_cache_gb
 
@@ -73,11 +77,13 @@ def test_calibration_loads():
 
 
 def test_dp_replicates_and_sp_folds_into_tp():
+    """DP 是整模型副本不摊薄权重，也不计入 total_cards（=world×pp，DP 副本另计）。"""
     p = profile()
     a = mem(p, FrameworkConfig(tp_size=1, dp_size=1))
     b = mem(p, FrameworkConfig(tp_size=1, dp_size=4))
     assert b.weights_gb == pytest.approx(a.weights_gb, rel=1e-9)
-    assert b.per_card_detail["total_cards"] == 4
+    assert b.per_card_detail["total_cards"] == 1
+    assert b.per_card_detail["dp_size"] == 4
     a = mem(p, FrameworkConfig(tp_size=1))
     b = mem(p, FrameworkConfig(tp_size=4))
     assert b.activation_gb == pytest.approx(a.activation_gb / 4, rel=1e-9)
@@ -117,15 +123,20 @@ def test_memory_kv_cache_deepseek_latent():
     assert m.per_card_detail["kv_bytes_per_token"] == pytest.approx((512 + 64) * 61 * 1.0)
 
 
-def test_ep_splits_expert_weights_only():
-    prof = make_profile(extract_model_meta(V3))
+def test_tp_ep_parallel_weights():
+    """tp8/ep8 下图驱动 profile 的权重已是每卡口径（建图时切分），
+    memory 侧只补 PP 摊分、不再 ÷tp（否则双重除）。"""
+    from llmsim.model.models import get_profile
+    meta = extract_model_meta(V3)
     fw8 = framework_from_dict({"quant": "fp8", "parallel": {"tp_size": 8, "ep_size": 8}})
-    m_ep = mem(prof, fw8)
-    m_serial = mem(prof, framework_from_dict({"quant": "fp8"}))
-    expt, nonexpt = prof.spec.weight_stats.expert_share("fp8")
-    assert expt > 0    # routed_experts 组件存在（"expert" 命中组件名）
-    expect = (expt / 8 + nonexpt / 8 / 1) / 1e9
-    assert m_ep.weights_gb == pytest.approx(expect, rel=1e-6)
+    prof8 = get_profile({"model_type": meta.model_type,
+                         "architectures": [meta.architecture]})(meta, fw8, False)
+    m_ep = mem(prof8, fw8)
+    m_serial = mem(make_profile(meta), framework_from_dict({"quant": "fp8"}))
+    ws = prof8.spec.weight_stats
+    assert "routed_experts" in {c.name for c in ws.components}
+    assert m_ep.weights_gb == pytest.approx(
+        ws.bytes_with_quant("fp8") / 1 / 1e9, rel=1e-6)
     assert m_ep.weights_gb < m_serial.weights_gb
 
 

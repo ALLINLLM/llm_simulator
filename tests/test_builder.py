@@ -36,10 +36,11 @@ def test_compact_dense_structure():
     assert ("norm_pre_norm" in names and "layer0_qkv_matmul" in names
             and "layer0_down_matmul" in names)
     qkv = next(o for o in g.spec.operators if o.op_type == "qkv_proj")
-    assert qkv.attrs["tp"] == "column"
-    assert qkv.attrs["num_heads_per_card"] == 8 and qkv.attrs["num_kv_heads_per_card"] == 8
-    oproj = next(o for o in g.spec.operators if o.op_type == "o_proj")
-    assert oproj.attrs["tp"] == "row"
+    assert qkv.attrs["num_attention_heads"] == 8 and qkv.attrs["num_key_value_heads"] == 8
+    # 层内切分口径承载于子层 parallel_spec（旧 attrs["tp"] 已删除）
+    sub = {s.name: s for s in g.spec.decode_layers[0].sub_layers}
+    assert sub["layer0_qkv"].parallel_spec.mode == "column"
+    assert sub["layer0_o_proj"].parallel_spec.mode == "row"
 
 
 def test_fused_dense_attention_and_gateup():
@@ -122,10 +123,13 @@ def test_moe_order_router_gateup_down():
     assert g.operators[-1].op_type == "softmax"
 
 
-def test_tp_attrs_consistent():
+def test_tp_weight_dims_consistent():
+    """tp 切分后 weight_dims 即每卡维度（旧 attrs["out_dim_per_card"] 已删除）。"""
     g = build_graph(dense_meta(), tp_size=2)
     qkv = next(o for o in g.operators if o.op_type == "qkv_proj")
-    assert qkv.attrs["out_dim_per_card"] == (8 + 8 * 2) * 16 // 2
+    assert qkv.attrs["weight_dims"][0] == (8 + 8 * 2) * 16 // 2   # column：每卡输出维
+    oproj = next(o for o in g.operators if o.op_type == "o_proj")
+    assert oproj.attrs["weight_dims"][1] == 128 // 2              # row：每卡输入维
 
 
 def test_residual_stream_tensors_distinct():

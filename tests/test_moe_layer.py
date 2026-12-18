@@ -41,14 +41,13 @@ def test_shared_experts_fused_not_double_counted():
 
 
 def test_op_specs_selects_experts_first():
-    """R27：先对专家选择（topk），再走分组专家计算；fp8 权重自动插 quant 对。"""
+    """R27：先对专家选择（topk），再走分组专家计算；fp8 权重自动插 quant 对。
+    EP 关闭时无 dispatch/combine（仅 ep_size>1 时插入）。"""
     ops = layer().op_specs()
-    assert [o.op_type for o in ops] == ["dispatch", "topk", "act_quant",
-                                        "moe_gateup", "silu_mul", "act_quant",
-                                        "moe_down", "moe_reduce", "combine"]
-    dsp, tk, gq_x, gq, _act, dq_x, down, _red, cmb = ops
-    assert dsp.inputs == ["x"] and dsp.outputs == ["x_dispatched"]
-    assert cmb.inputs == ["y"] and cmb.outputs == ["y"]
+    assert [o.op_type for o in ops] == ["topk", "unsqueeze", "expand",
+                                        "act_quant", "moe_gateup", "silu_mul",
+                                        "act_quant", "moe_down", "moe_reduce"]
+    tk, _unsq, _exp, gq_x, gq, _act, dq_x, down, _red = ops
     assert tk.inputs == ["routing"]
     assert tk.outputs == ["moe_moe_topk_weights", "moe_moe_topk_ids"]
     assert gq.kernel == "quant_group_matmul"

@@ -1,3 +1,9 @@
+"""语义层算子基座：WeightSpec/ParallelSpec/LayerSpec 体系与通用层实现。
+
+定义权重承载（WeightSpec：dims/dtype/scale/切分轴）、并行切分（ParallelSpec：
+column/row/experts 等模式与通信算子）以及 Linear/Norm/Attention/MoE/
+ParallelLmLayer 等通用 LayerSpec；generic dense/moe 解码层 builder 也在此注册。
+"""
 import math
 import copy
 
@@ -14,6 +20,10 @@ from ...config.config import ParallelConfig
 
 @dataclass
 class WeightSpec:
+    """单张权重张量规格：参数量/dtype/量化 scale/并行切分轴的单一来源。
+
+    显存与 FLOPs 估算均从 dims × dtype 推导（R18：权重承载不走 profile 公式）；
+    active_params 用于 MoE 稀疏口径（激活参数 ≠ 全量参数）。"""
     name: str
     dims: list[int]
     dtype: str = "bf16"
@@ -57,6 +67,10 @@ class WeightSpec:
 
 @dataclass
 class ParallelSpec:
+    """层内并行切分描述：切分模式/轴/world_size 及切分引入的通信算子类型。
+
+    communication_ops_type 非 None 且 world_size>1 时，op_specs 会在计算算子后
+    追加对应通信算子（allreduce/allgather/dispatch/combine…）。"""
     mode: str = None                     # column | row | kv_heads | experts | None
     axis: int = 0
     # out_per_card: int | None = None
@@ -69,6 +83,10 @@ class ParallelSpec:
 
 @dataclass
 class LayerSpec:
+    """语义层基类：持有权重/输入输出张量名/并行规格，展开为算子序列（op_specs）。
+
+    __post_init__ 把 weight 名追加进 inputs（R21：权重必须被计算算子消费）；
+    layer_name 与 name 分离，用于 PP 多 stage 时区分张量前缀与算子命名。"""
     name: str
     inputs: list[str] = field(default_factory=list)
     outputs: list[str] = field(default_factory=list)
@@ -90,6 +108,7 @@ class LayerSpec:
             self.inputs.extend([w.name for w in self.weight if isinstance(w, WeightSpec)])
 
     def op_specs(self) -> list[OperatorSpec]:
+        """单 kernel 层默认展开：一个 create_operator（attrs 缺省 op_type=kernel）。"""
         if not self.kernel:
             raise NotImplementedError(f"op_specs() not implemented for {type(self).__name__}")
         if not self.attrs_extra.get("op_type") and self.kernel:
@@ -105,15 +124,16 @@ class LayerSpec:
 
     def _mark_weight_shard(self) -> None:
         """R29：按 ParallelSpec 标注权重切分维（column/experts→0，row→1）。"""
-        mode = getattr(self.parallel, "mode", "none")
+        spec = self.parallel_spec
+        mode = getattr(spec, "mode", None) if spec is not None else None
         ws = self.weight if isinstance(self.weight, list) else [self.weight]
         for w in ws:
             if not isinstance(w, WeightSpec):
                 continue
             if mode == "column":
-                w.shard_axis = self.parallel.axis or 0
+                w.shard_axis = spec.axis or 0
             elif mode == "row":
-                w.shard_axis = self.parallel.axis or 1
+                w.shard_axis = spec.axis or 1
             elif mode == "experts":
                 w.shard_axis = 0
 
@@ -143,6 +163,10 @@ class LayerSpec:
     
 @dataclass
 class DecodeLayerSpec:
+    """单层解码块容器：聚合多个 LayerSpec，折叠模式下 num_layers 记录重复层数。
+
+    operators 展开时给每个算子补 layer 归属与 attrs["num_layers"]，
+    供 infershape 按 num_layers 倍增 FLOPs/权重。"""
     name: str
     depth: int = 0
     layer_type: str = "dense"
@@ -179,6 +203,11 @@ _QUANT_DTYPES = ("fp8", "fp8_e4m3", "fp8_e5m2", "int8", "fp4")
 
 
 class BaseLinearLayer(LayerSpec):
+    """线性层基类：TP 切分（postprocess_weight_info 直接除 tp_size）+ 可选在线量化。
+
+    op_specs 在 fp8/int8 权重时展开为 QuantOp + quant_matmul 二算子；
+    子类仅决定 ParallelSpec（column 无通信 / row 输出 allreduce）。"""
+
     def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
                  bias=None, parallel=None, attrs_extra=None, act_quant=None, parallel_spec=None):
         # act_quant：None=按权重 dtype 自动判定（fp8/int8 族 → 在线量化）；
@@ -196,6 +225,7 @@ class BaseLinearLayer(LayerSpec):
         self.postprocess_weight_info()
         
     def postprocess_weight_info(self):
+        """按 ParallelSpec 对权重 dims/scale_dims 做单卡切分（axis 维 ÷ tp_size）。"""
         if self.parallel_spec is None:
             return
         tp_size = self.parallel_spec.world_size
@@ -204,18 +234,19 @@ class BaseLinearLayer(LayerSpec):
         if tp_size > 1:
             if isinstance(self.weight, WeightSpec):
                 if len(self.weight.dims) > axis:
-                    self.weight.dims[axis] = math.ceil(self.weight.dims[axis]/tp_size) 
+                    self.weight.dims[axis] = math.ceil(self.weight.dims[axis]/tp_size)
                     if self.weight.scale_dims is not None:
                         self.weight.scale_dims[axis] = math.ceil(self.weight.scale_dims[axis]/tp_size)
             else:
                 for w in self.weight:
                     if not isinstance(w, WeightSpec) or len(w.dims) <= axis:
                         continue
-                    w.dims[axis] = math.ceil(w.dims[axis]/tp_size) 
+                    w.dims[axis] = math.ceil(w.dims[axis]/tp_size)
                     if w.scale_dims is not None:
                         w.scale_dims[axis] = math.ceil(w.scale_dims[axis]/tp_size)
 
     def _resolved_act_quant(self) -> str:
+        """激活量化决策序：显式 act_quant 优先，否则按权重 dtype 自动判定。"""
         if self.act_quant is not None:
             return self.act_quant
         ws = [w for w in (self.weight if isinstance(self.weight, list) else [self.weight])
@@ -223,6 +254,8 @@ class BaseLinearLayer(LayerSpec):
         return ws[0].dtype if ws and ws[0].dtype in _QUANT_DTYPES else ""
 
     def op_specs(self) -> list[OperatorSpec]:
+        """线性层展开：普通 matmul 或（量化权重时）QuantOp+quant_matmul，
+        末尾按 ParallelSpec 追加通信算子；权重 dims/dtype 写入 attrs 供 infer 取数。"""
         ops = super().op_specs()
         ws = [w for w in (self.weight if isinstance(self.weight, list) else [self.weight])
               if isinstance(w, WeightSpec)]          # buffer 亦提供 dims 供访存 attrs
@@ -248,6 +281,8 @@ class BaseLinearLayer(LayerSpec):
 
 
 class ReplicateLinearLayer(BaseLinearLayer):
+    """不做 TP 切分的整份权重线性层（无 ParallelSpec），如 MoE router。"""
+
     def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
                  bias=None, parallel=None, attrs_extra=None, act_quant=None):
         super().__init__(name=name, inputs=inputs, outputs=outputs,
@@ -261,6 +296,8 @@ class ReplicateLinearLayer(BaseLinearLayer):
 
 
 class ColumnParallelLinearLayer(BaseLinearLayer):
+    """列并行（按输出维 axis=0 切权重），各卡输出独立分片、无需通信。"""
+
     def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
                  bias=None, parallel=None, attrs_extra=None, act_quant=None):
         parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type=None, world_size=parallel.tp_size if parallel is not None else 1)
@@ -276,6 +313,11 @@ class ColumnParallelLinearLayer(BaseLinearLayer):
 
 
 class QKVColumnParallelLinearLayer(BaseLinearLayer):
+    """QKV 融合投影的列并行层：按 head 粒度切分而非整维均分。
+
+    切分后输出维 = (⌈n_h/tp⌉ + 2·⌈n_kv_h/tp⌉)·hd（q 与 kv 各自按 head 数
+    整分），与直接把 (n_h+2·n_kv_h)·hd 均分不同，故覆盖基类切分逻辑。"""
+
     def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
                  bias=None, parallel=None, attrs_extra=None, act_quant=None):
         parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type=None, world_size=parallel.tp_size if parallel is not None else 1)
@@ -290,6 +332,7 @@ class QKVColumnParallelLinearLayer(BaseLinearLayer):
                          )
         
     def postprocess_weight_info(self):
+        """按 head 粒度切 QKV 权重（覆盖基类整维均分；要求 head 数整除 tp）。"""
         if self.parallel_spec is None:
             return
         tp_size = self.parallel_spec.world_size
@@ -322,6 +365,8 @@ class QKVColumnParallelLinearLayer(BaseLinearLayer):
 
      
 class RowParallelLinearLayer(BaseLinearLayer):
+    """行并行（按输入维 axis=1 切权重），部分和需 allreduce 合并。"""
+
     def __init__(self, name, inputs=None, outputs=None, *, op_type="", weight=None,
                  bias=None, parallel=None, attrs_extra=None, act_quant=None):
         parallel_spec = ParallelSpec(mode="row", axis=1, communication_ops_type="allreduce", world_size=parallel.tp_size if parallel is not None else 1)
@@ -337,6 +382,11 @@ class RowParallelLinearLayer(BaseLinearLayer):
 
 
 class VocabEmbeddingLayer(LayerSpec):
+    """词嵌入层：vocab 维（axis=0）列并行切分，查表后 allreduce 拼回完整语义。
+
+    embedding 表按 vocab 切每卡只持有词表分片，输出经 allreduce 等价于
+    全词表查表求和（各卡只对命中的分片贡献非零行）。"""
+
     def __init__(self, name, inputs, outputs, *, weight=None, parallel=None):
         super().__init__(name=name, inputs=inputs, outputs=outputs,
                          weight=weight,
@@ -348,6 +398,7 @@ class VocabEmbeddingLayer(LayerSpec):
         self.postprocess_weight_info()
             
     def postprocess_weight_info(self):
+        """embedding 表按 vocab 维 ÷ tp_size 做单卡切分。"""
         if self.parallel_spec is None:
             return
         tp_size = self.parallel_spec.world_size
@@ -358,14 +409,14 @@ class VocabEmbeddingLayer(LayerSpec):
                 if len(self.weight.dims) > axis:
                     self.weight.dims[axis] = math.ceil(self.weight.dims[axis]/tp_size) 
                     if self.weight.scale_dims is not None:
-                        self.weight.scale_dims[axis] = math.ceil(self.weight.scale_dims[axis]/tp_size)
+                        self.weight.scale_dims[axis] = math.ceil(self.weight.scale_dims[axis]/tp_size) 
             else:
                 for w in self.weight:
                     if not isinstance(w, WeightSpec) or len(w.dims) <= axis:
                         continue
                     w.dims[axis] = math.ceil(w.dims[axis]/tp_size) 
                     if w.scale_dims is not None:
-                        w.scale_dims[axis] = math.ceil(w.scale_dims[axis]/tp_size)
+                        w.scale_dims[axis] = math.ceil(w.scale_dims[axis]/tp_size) 
 
     def op_specs(self) -> list[OperatorSpec]:
         ops = super().op_specs()
@@ -373,6 +424,11 @@ class VocabEmbeddingLayer(LayerSpec):
 
 
 class ParallelLmLayer(BaseLinearLayer):
+    """lm_head：vocab 维列并行 + 输出 allgather（logits 全 vocab 聚合）。
+
+    与普通 column 层不同，计算前先 index_array 只取 last token 位置
+    进入 lm_head（decode 阶段 logits 形状 [b,1,vocab]）。"""
+
     def __init__(self, name, inputs, outputs, *, weight=None, parallel=None):
         parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type="allgather", world_size=parallel.tp_size if parallel is not None else 1, communication_ops_axis=-1)
         super().__init__(name=name, inputs=inputs, outputs=outputs,
@@ -401,6 +457,8 @@ class ParallelLmLayer(BaseLinearLayer):
 
 
 class NormLayer(LayerSpec):
+    """RMSNorm/LayerNorm 层；affine 时权重为 per-feature scale（h 个元素）。"""
+
     def __init__(self, name, inputs, outputs, *, hidden=0, eps=1e-6, affine=True, op_type="rmsnorm",
                  wkind="layers"):
 
@@ -417,6 +475,9 @@ class NormLayer(LayerSpec):
 
 
 class RopeLayer(LayerSpec):
+    """旋转位置编码层：预计算 cos/sin 表形如 [max_position, rotary_dim]，
+    标记为 buffer（非参数，不计入权重显存统计）。"""
+
     def __init__(self, name, inputs, outputs, *, head_dim=0, rotary_dim=None, theta=10000.0, max_position_embeddings=0):
         self.head_dim = head_dim
         self.rotary_dim = rotary_dim
@@ -428,6 +489,9 @@ class RopeLayer(LayerSpec):
 
 
 class AttentionLayer(LayerSpec):
+    """fused 注意力层：impl 决定 kernel（sdpa/sliding→attn，mla→attn_mla，
+    sparse_attn→sparse_attn）；TP 时按 head 数整分（attrs 内 num_heads/num_kv_heads）。"""
+
     def __init__(self, name, inputs, outputs, *, impl="sdpa", num_heads=0, num_kv_heads=0,
                  head_dim=0, parallel=None, **extra):
         kernel = {"sdpa": "attn", "sliding": "attn", "mla": "attn_mla",
@@ -445,6 +509,7 @@ class AttentionLayer(LayerSpec):
         self.postprocess_headnum_info()
         
     def postprocess_headnum_info(self):
+        """TP 切分只改 attrs 里的 head 数（注意力无独立权重张量），q/kv 各除 tp。"""
         if self.parallel_spec is None:
             return
         tp_size = self.parallel_spec.world_size
@@ -522,10 +587,12 @@ class MixtureOfExpertsLayer(LayerSpec):
             self.dispatch_parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type="dispatch", world_size=self.ep_size, communication_ops_axis=0)
             self.combined_parallel_spec = ParallelSpec(mode="column", axis=0, communication_ops_type="combine", world_size=self.ep_size, communication_ops_axis=0)
         if self.tp_size > 1:
-            self.tp_parallel_spec = ParallelSpec(mode="row", axis=2, communication_ops_type="allreduce", world_size=self.tp_size)
+            self.tp_parallel_spec = ParallelSpec(mode="row", axis=1, communication_ops_type="allreduce", world_size=self.tp_size)
         self.postprocess_weight_info()
             
     def postprocess_weight_info(self):
+        """MoE 双重切分：EP 先按专家维（axis=0）均分，TP 再按中间维切
+        （w13 切输出 axis=2，w2 切输入 axis=1）。"""
         if self.ep_size > 1:
             axis = self.dispatch_parallel_spec.axis
             assert axis >= 0, f'axis must be more than -1'
@@ -542,18 +609,14 @@ class MixtureOfExpertsLayer(LayerSpec):
                     if w.scale_dims is not None:
                         w.scale_dims[axis] = math.ceil(w.scale_dims[axis]/self.ep_size)
         if self.tp_size > 1:
-            axis = self.tp_parallel_spec.axis
-            assert axis >= 0, f'axis must be more than -1'
-            if isinstance(self.weight, WeightSpec):
-                if len(self.weight.dims) > axis:
-                    self.weight.dims[axis] = math.ceil(self.weight.dims[axis]/self.tp_size) 
-                    if self.weight.scale_dims is not None:
-                        self.weight.scale_dims[axis] = math.ceil(self.weight.scale_dims[axis]/self.tp_size)
-            else:
-                for w in self.weight:
-                    w.dims[axis] = math.ceil(w.dims[axis]/self.tp_size) 
-                    if w.scale_dims is not None:
-                        w.scale_dims[axis] = math.ceil(w.scale_dims[axis]/self.tp_size)
+            assert self.tp_parallel_spec.axis >= 0, f'axis must be more than -1'
+            # w13（gateup，列并行）切输出中间维 axis=2；w2（down，行并行）切输入
+            # 中间维 axis=1——down 输入是 gateup/silu 后的单卡中间激活（i/tp），
+            # 内维必须随之切分；其余权重（如 tid2eid）不参与 TP 切分。
+            for w, ax in zip(self.weight[:2], (2, 1)):
+                w.dims[ax] = math.ceil(w.dims[ax]/self.tp_size)
+                if w.scale_dims is not None:
+                    w.scale_dims[ax] = math.ceil(w.scale_dims[ax]/self.tp_size)
             
     def _generate_parallel_comm(self, name, input_list, output_list, parallel_spec) -> OperatorSpec:
         """R29：row 并行输出 → allreduce（原位）；其余并行由子类处理。"""
@@ -567,6 +630,7 @@ class MixtureOfExpertsLayer(LayerSpec):
         return None
 
     def _resolved_act_quant(self) -> str:
+        """激活量化决策序：显式 act_quant 优先；MoE 默认关闭（组量化走算子内部）。"""
         if self.act_quant is not None:
             return self.act_quant
         ws = [w for w in (self.weight if isinstance(self.weight, list) else [self.weight])
@@ -574,6 +638,8 @@ class MixtureOfExpertsLayer(LayerSpec):
         return ws[0].dtype if ws and ws[0].dtype in _QUANT_DTYPES else ""
 
     def op_specs(self) -> list[OperatorSpec]:
+        """展开 MoE 算子链：topk → unsqueeze/expand → [dispatch] → gateup →
+        silu_mul → down → [allreduce] → [combine] → moe_reduce，aq 时插 quant 对。"""
         attrs = self.attrs_extra
 
         topk_ids = f"{self.name}_moe_topk_ids"
@@ -687,6 +753,7 @@ def _wq(meta, name: str, dims, kind: str) -> WeightSpec:
 
 
 def _qkv_layer(meta, parallel, li, expand, p):
+    """构造 QKV 融合投影层：输出维 = (n_h + 2·n_kv_h)·hd，TP 按 head 粒度切分。"""
     h = meta.hidden_size
     n_out = meta.num_attention_heads + 2 * meta.num_key_value_heads
     qkv_dim = n_out * meta.head_dim
@@ -712,6 +779,8 @@ def _stream(spec_name: str, li: int, expand: bool) -> str:
 
 @register_layer("dense")
 def _dense_decode_layer(meta: ModelMeta, parallel: "ParallelConfig", li: int, expand: bool) -> DecodeLayerSpec:
+    """generic dense 解码层 builder：norm → qkv → rope → attn → o_proj →
+    norm → gateup → silu_mul → down，MLP 走 TP 列/行并行对。"""
     h = meta.hidden_size
     ih = meta.intermediate_size
     mpe = meta.max_position_embeddings
@@ -761,6 +830,8 @@ def _dense_decode_layer(meta: ModelMeta, parallel: "ParallelConfig", li: int, ex
 
 @register_layer("moe")
 def _moe_decode_layer(meta: ModelMeta, parallel: "ParallelConfig", li: int, expand: bool) -> DecodeLayerSpec:
+    """generic MoE 解码层 builder：dense 段同 _dense_decode_layer，FFN 段替换为
+    router（Replicate）+ MixtureOfExpertsLayer；fused=True 时 shared 并入 w13/w2。"""
     h = meta.hidden_size
     mi = meta.moe_intermediate_size or meta.intermediate_size
     mpe = meta.max_position_embeddings

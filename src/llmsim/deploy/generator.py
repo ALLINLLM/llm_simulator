@@ -1,3 +1,8 @@
+"""按 FrameworkConfig 生成 vLLM / sglang 启动命令（DeployPlan）。
+
+命令参数与仿真建模的并行/优化开关一一映射；仿真中未展开的维度（如 PP、
+sglang 下恒为 1 的 tp/dp）不额外生成对应 flag。
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -5,11 +10,13 @@ from dataclasses import dataclass
 from ..model.metadata import ModelMeta
 from ..config.config import FrameworkConfig
 
+# quant → 框架 --quantization 参数映射；bf16/fp16 无需量化参数（空串跳过）
 _QUANT_ARG = {"bf16": "", "fp16": "", "fp8": "fp8", "int8": "bitsandbytes", "int4": "awq"}
 
 
 @dataclass
 class DeployPlan:
+    """部署计划：完整命令行 + 逐参数明细（便于展示/核对）+ 备注（参数量、world_size 等）。"""
     framework: str
     command: str
     params: list[tuple[str, str]]
@@ -18,6 +25,12 @@ class DeployPlan:
 
 def _vllm(model_path: str, meta: ModelMeta, fw: FrameworkConfig,
           total_params: int | None = None) -> DeployPlan:
+    """生成 vllm serve 命令。
+
+    max-num-batched-tokens：开启 chunked prefill 时用 chunk_size（与 decode 混批
+    的每步上限），否则用批配置的 max_num_batched_tokens；cp 仅在 dcp 模式下生成
+    --context-parallel-size；pp 无对应 flag（未建模展开）。
+    """
     cmd = ["vllm", "serve", model_path]
     params: list[tuple[str, str]] = []
     if fw.tp_size > 1:
@@ -33,6 +46,7 @@ def _vllm(model_path: str, meta: ModelMeta, fw: FrameworkConfig,
         cmd += ["--expert-parallel-size", str(fw.ep_size)]
         params.append(("--expert-parallel-size", str(fw.ep_size)))
     # (SP is folded into TP; no separate flag)
+    # 投机解码以模型架构名作为 speculative method，并附起草 token 数
     if fw.chunked_prefill.enabled:
         cmd.append("--enable-chunked-prefill")
         params.append(("--enable-chunked-prefill", "true"))
@@ -62,6 +76,11 @@ def _vllm(model_path: str, meta: ModelMeta, fw: FrameworkConfig,
 
 
 def _sglang(model_path: str, meta: ModelMeta, fw: FrameworkConfig) -> DeployPlan:
+    """生成 sglang.launch_server 命令。
+
+    --tp/--dp 恒输出（即使为 1）；cp 在 dcp/pcp 两种模式下都映射为 --cp-size；
+    投机解码固定 EAGLE 算法（sglang 侧不按架构自动选择）。
+    """
     cmd = ["python", "-m", "sglang.launch_server", "--model-path", model_path]
     params: list[tuple[str, str]] = []
     cmd += ["--tp", str(fw.tp_size)]
@@ -93,6 +112,7 @@ def _sglang(model_path: str, meta: ModelMeta, fw: FrameworkConfig) -> DeployPlan
 def gen_deploy(model_path: str, meta: ModelMeta, fw: FrameworkConfig,
                framework: str | None = None,
                total_params: int | None = None) -> DeployPlan:
+    """按 framework 生成部署计划；显式 framework 参数优先于 fw.framework。"""
     f = (framework or fw.framework).lower()
     if f == "vllm":
         return _vllm(model_path, meta, fw, total_params=total_params)

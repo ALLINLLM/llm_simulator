@@ -1,3 +1,9 @@
+"""仿真配置体系。
+
+ParallelConfig 承载并行切分语义（world/total_cards 派生与校验），FrameworkConfig
+聚合框架开关与并行扁平字段，SimConfig 是一次仿真的顶层配置；下半部分为
+yaml 配置 dict → dataclass 的装载函数。
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -10,6 +16,7 @@ VALID_QUANTS = ("bf16", "fp16", "fp8", "int8", "int4")
 
 @dataclass
 class BatchConfig:
+    """批处理配置，对应推理引擎的 max_num_seqs / max_num_batched_tokens 等调度参数。"""
     num_requests: int = 100
     max_num_seqs: int = 64
     max_num_batched_tokens: int = 8192
@@ -18,12 +25,14 @@ class BatchConfig:
 
 @dataclass
 class ChunkedPrefillConfig:
+    """chunked prefill 开关与单次 prefill 的 token 块大小（长 prompt 切块，与 decode 混批）。"""
     enabled: bool = True
     chunk_size_tokens: int = 2048
 
 
 @dataclass
 class SpecDecodeConfig:
+    """投机解码配置：每步起草 token 数与 draft 命中率决定期望加速比。"""
     enabled: bool = False
     num_spec_tokens: int = 3
     draft_hit_rate: float = 0.8
@@ -31,6 +40,12 @@ class SpecDecodeConfig:
 
 @dataclass
 class ParallelConfig:
+    """并行切分配置。
+
+    world_size = tp×cp 为单模型副本的切分卡数；DP 是整模型副本数，
+    total_cards = world×pp（PP 阶段数计入卡数，DP 不计入）。EP 开启时必须
+    覆盖整个并行世界；SP 与 TP 融合（vLLM 语义），恒有 sp_size == tp_size。
+    """
     tp_size: int = 1
     pp_size: int = 1
     dp_size: int = 1
@@ -56,6 +71,7 @@ class ParallelConfig:
 
     @property
     def world_size(self) -> int:
+        """单模型副本切分卡数：TP 与 CP 同属模型内切分，PP 在 total_cards 中另计。"""
         return self.tp_size * self.cp_size
 
     @property
@@ -69,6 +85,7 @@ class ParallelConfig:
 
 @dataclass
 class HardwareConfig:
+    """硬件互联配置：interconnect_bw_gbps=0 时回退 GPU 目录的卡间带宽；topology 决定通信模型。"""
     interconnect_bw_gbps: float = 0.0   # 0 -> fall back to gpu spec
     topology: str = "single"            # single | nvlink | ib | multi-node
 
@@ -79,6 +96,7 @@ class HardwareConfig:
 
 @dataclass
 class SamplingConfig:
+    """采样与输出长度配置；system/reasoning_tokens 参与输入构造与 reasoning 分段耗时估算。"""
     temperature: float = 1.0
     top_p: float = 1.0
     top_k: int = -1
@@ -91,12 +109,18 @@ class SamplingConfig:
 
 @dataclass
 class PrefixCachingConfig:
+    """前缀缓存开关与命中率（命中前缀免重复 prefill 计算）。"""
     enabled: bool = True
     prefix_hit_ratio: float = 0.0
 
 
 @dataclass
 class FrameworkConfig:
+    """框架层配置：framework 名称、批处理/优化开关、并行维度与量化方式。
+
+    tp/pp/dp/cp/ep 为 ParallelConfig 的扁平字段，经 .parallel 聚合触发校验；
+    quant_explicit 标记配置中是否显式指定 quant（未显式时采用 checkpoint 量化方式）。
+    """
     framework: str = "vllm"
     batch: BatchConfig = field(default_factory=BatchConfig)
     chunked_prefill: ChunkedPrefillConfig = field(default_factory=ChunkedPrefillConfig)
@@ -129,12 +153,17 @@ class FrameworkConfig:
 
 @dataclass
 class InferConfig:
+    """单请求推理规模：输入/输出 token 数，是 TTFT/TPOT 估算的基准 workload。"""
     input_tokens: int = 512
     output_tokens: int = 256
 
 
 @dataclass
 class SimConfig:
+    """一次仿真的顶层配置：GPU 后端 + CPU 开销 + 框架/推理/硬件配置。
+
+    gpu_yaml/calib_yaml 指向自定义覆盖文件（GPU 目录与校准系数）。
+    """
     backend_name: str = "h200"
     cpu: CpuOverheadSpec = field(default_factory=CpuOverheadSpec)
     framework: FrameworkConfig = field(default_factory=FrameworkConfig)
@@ -201,6 +230,10 @@ def _parallel_from_dict(d) -> dict:
 
 
 def framework_from_dict(d: dict) -> FrameworkConfig:
+    """从 framework 子块 dict 装载 FrameworkConfig。
+
+    并行字段兼容两种写法：顶层 tp_size/pp_size/...（优先）与 parallel 子块。
+    """
     d = d or {}
     _p = d.get("parallel")
     _tp = int(d.get("tp_size", 1)) if "tp_size" in (d or {}) else (
@@ -226,6 +259,7 @@ def framework_from_dict(d: dict) -> FrameworkConfig:
 
 
 def sim_config_from_dict(d: dict) -> SimConfig:
+    """从顶层配置 dict 装载 SimConfig（backend/cpu/framework/infer/hardware 各子块）。"""
     d = d or {}
     cpu_d = d.get("cpu") or {}
     cpu = CpuOverheadSpec(

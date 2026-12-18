@@ -1,3 +1,8 @@
+"""llmsim CLI 入口：analyze / infershape / list-backends / gen-deploy 四个子命令。
+
+各 _cmd_* 只是薄封装：把 argparse 参数交给 SIMEngine 或独立工具，
+返回码即进程退出码。
+"""
 from __future__ import annotations
 
 import argparse
@@ -13,10 +18,12 @@ faulthandler.enable()
 
 
 def _cmd_analyze(args) -> int:
+    """完整分析子命令：报告（txt/yaml/json）+ 图 dump，返回码透传 error 数。"""
     sim_engine = SIMEngine(config=args.config, gpu_yaml=args.gpu_yaml, cpu_yaml=args.cpu_yaml, expand=args.expand, outdir=args.outdir)
     return sim_engine.write_outputs()
 
 def _cmd_list_backends(args) -> int:
+    """列出内置/自定义 GPU 后端规格表（TFLOPS / 带宽 / 单卡显存）。"""
     print("known GPU backends:")
     catalog = load_gpu_catalog(getattr(args, "gpu_yaml", None))
     print(f"  {'name':<8} {'Product':<14} "
@@ -30,12 +37,14 @@ def _cmd_list_backends(args) -> int:
     return 0
 
 def _cmd_infershape(args) -> int:
+    """计算图重建 + 形状推断子命令：只 dump graph.json/graph.dot，不跑分析。"""
     sim_engine = SIMEngine(config=args.config, gpu_yaml=args.gpu_yaml,
                            cpu_yaml=args.cpu_yaml, expand=args.expand,
                            outdir=args.outdir)
     return sim_engine.write_graph()
 
 def _cmd_gen_deploy(args) -> int:
+    """生成 vLLM/sglang 启动命令；--shell 时落盘 deploy.sh（命令 + 注释说明）。"""
     sim_engine = SIMEngine(config=args.config, gpu_yaml=args.gpu_yaml, cpu_yaml=args.cpu_yaml, expand=args.expand, outdir=args.outdir)
     plan = gen_deploy(sim_engine.sim_worker.cfg.get("model"), sim_engine.sim_worker.meta,
                       sim_engine.sim_worker.sc.framework, framework=args.framework,
@@ -56,6 +65,7 @@ def _cmd_gen_deploy(args) -> int:
     return 0
 
 def _build_parser() -> argparse.ArgumentParser:
+    """组装子命令解析器；--gpu-yaml/--cpu-yaml/--expand 在多数子命令中通用。"""
     p = argparse.ArgumentParser(
         prog="llmsim",
         description="LLM deployment modeling & analysis for vLLM/sglang")
@@ -94,6 +104,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return p
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI 主入口：子命令 handler 的返回值直接作为进程退出码。"""
     parser = _build_parser()
     args = parser.parse_args(argv)
     return args.func(args)

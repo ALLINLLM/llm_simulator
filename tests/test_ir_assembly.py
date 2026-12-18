@@ -1,6 +1,5 @@
-from llmsim.graph import Graph, TensorSpec
 from helpers import build_graph
-from llmsim.model.layers import LinearLayer, NormLayer, VocabEmbeddingLayer, ParallelLmLayer
+from llmsim.graph import Graph
 from llmsim.model.modelspec import ModelSpec
 from llmsim.graph.infershape import infer_shapes
 from llmsim.model.metadata import extract_model_meta
@@ -31,11 +30,12 @@ def test_graph_tensors_filled_by_infershape():
     g = build_graph(meta(), tp_size=2)
     issues = infer_shapes(g, batch=2, seq=8)
     assert not [i for i in issues if i.level == "error"]
-    # 张量 shape 为全宽（spec 权威）；tp 切分经 attrs out_dim_per_card 表达
-    assert g.tensors["qkv"].shape == [2, 8, (8 + 2 * 8) * 16]
+    # spec 权威口径为单卡（per-card）：tp=2 时 qkv 权重/张量均按 head 粒度切分
+    assert g.tensors["qkv"].shape == [2, 8, (8 // 2 + 2 * (8 // 2)) * 16]
     qkv = next(o for o in g.operators if o.op_type == "qkv_proj")
-    assert qkv.attrs["out_dim_per_card"] == (8 + 2 * 8) * 16 // 2
-    assert qkv.attrs["num_heads_per_card"] == 4
+    assert qkv.attrs["weight_dims"] == [(8 // 2 + 2 * (8 // 2)) * 16, 128]
+    attn = next(o for o in g.operators if o.op_type == "attn")
+    assert attn.attrs["num_heads"] == 4 and attn.attrs["num_kv_heads"] == 4
     assert g.spec.tensors is g.tensors
 
 def test_manual_spec_assembly():
@@ -46,7 +46,7 @@ def test_manual_spec_assembly():
     dl = DecodeLayerSpec(name="layer0")
     ms.add_decode_layer(dl)
     g = Graph(meta=meta(), spec=ms)
-    assert len(g.operators) == 2   # embedding + allreduce（R29 row 并行）
+    assert len(g.operators) == 1   # tp=1 无并行切分 → 仅 embedding 算子
     assert g.operators[0].op_type == "embedding"
 
 def test_spec_module_removed():

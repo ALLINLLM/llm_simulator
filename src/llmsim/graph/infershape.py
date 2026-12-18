@@ -1,3 +1,10 @@
+"""图级形状推断与逐算子 FLOPs / 访存量累计。
+
+infer_shapes 驱动每个 OperatorSpec.infer_shapes 并把输出 shape 写回
+g.tensors；compute_flops_graph / memory_traffic_graph 在此之上给出
+单卡口径的计算/访存评估，run_validation 做结构核查（元数、shape 一致性）。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -8,6 +15,8 @@ from ..model.operators import OperatorSpec, _ops_dtype_for
 
 @dataclass
 class ValidationIssue:
+    """单条结构核查结果：error（口径错误）/ warn（信息未落位）/ info。"""
+
     level: str  # error | warn | info
     op: str
     message: str
@@ -22,6 +31,7 @@ def _set_shape(g: Graph, name: str, shape: list) -> None:
 
 
 def _tensor_shape(g: Graph, name: str, batch: int, seq: int, issues: list[ValidationIssue]=None) -> list:
+    """取已落位的输入 shape；缺失即抛错（batch/seq 兜底参数已不参与推断）。"""
     t = g.tensors.get(name)
     if t.shape not in ([], None):
         return t.shape
@@ -50,7 +60,8 @@ def _touch_outputs(g: Graph, op) -> None:
             t.shape = []
 
 def prepare_graph_input(g: Graph, *, batch: int = 1, seq: int = 512):
-    
+    """落位图入口张量：input_ids 按 [batch, seq] int64，位置编码 x_pos 同形。"""
+
     t_in = g.tensors.setdefault("input_ids", TensorSpec(name="input_ids"))
     t_in.shape = [batch, seq]
     t_in.dtype = "int64"
@@ -112,9 +123,8 @@ def _ensure_shapes(g: Graph, batch: int, seq: int) -> None:
 def _op_flops(op, in_shapes, tokens, kv_len, tp: int, ep: int, expanded: bool) -> float:
     """单算子 FLOPs：折叠图按 attrs num_layers 展开。
 
-    并行缩放：MoE 项 ÷ep；row 并行项（o_proj/down_proj/mla_o_proj 等）输入已按
-    tp 切分，raw flops 已是每卡口径，不再除；其余项（column/attention/norm/
-    activation）÷tp → 每卡口径。
+    并行缩放已由建图时的权重/形状切分承担（单卡口径），此处不再重复除；
+    tp/ep 参数仅为调用方兼容占位。
     """
     f = op.infer_flops(in_shapes, ctx={"tokens": tokens, "kv_len": kv_len})
     if not expanded:
@@ -124,7 +134,8 @@ def _op_flops(op, in_shapes, tokens, kv_len, tp: int, ep: int, expanded: bool) -
 
 def compute_flops_graph(g: Graph, *, tokens: int = 1, kv_len: int | None = None,
                         tp: int = 1, ep: int = 1) -> float:
-    """逐算子累计 FLOPs：非 MoE 项 ÷tp，MoE 项 ÷max(ep,1)（单卡口径）。
+    """逐算子累计 FLOPs（单卡口径——并行缩放由建图时的权重切分承担，
+    tp/ep 参数为调用方兼容占位，不在图驱动路径重复除）。
 
     折叠图（expand=False）的 decode-layer 算子按 attrs["num_layers"] 展开计数。
     fresh graph 自动先 infer_shapes（engine 每次分析图都是新建的）。
@@ -152,7 +163,7 @@ def graph_flops_by_kind(g: Graph, *, tokens: int = 1, kv_len: int | None = None,
     for op in g.operators:
         in_shapes = [_tensor_shape(g, n, 1, tokens) for n in op.inputs]
         f = _op_flops(op, in_shapes, tokens, kv_len, tp, ep, g.expanded)
-        kind = _ops_dtype_for(op.ops_dtype)  # 实例持 raw kernel（38），归类到 7 类
+        kind = _ops_dtype_for(op.ops_dtype)  # 实例持 raw kernel（细粒度 op_type），归类到 10 类
         out[kind] = out.get(kind, 0.0) + f
         total += f
     out["total"] = float(total)
@@ -178,6 +189,8 @@ def memory_traffic_graph(g: Graph, *, batch: int = 1, seq: int = 512,
 
 
 def run_validation(g: Graph) -> list[ValidationIssue]:
+    """单卡结构核查：输入/输出是否落位（warn）+ 已落位 shape 与算子重算
+    shape 是否一致（error）。重算失败不在此处报——主流程 infer_shapes 已记。"""
     issues: list[ValidationIssue] = []
     for op in g.operators:
         for inp in op.inputs:

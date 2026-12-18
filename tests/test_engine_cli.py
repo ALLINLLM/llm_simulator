@@ -5,10 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from helpers import spec_stats
 from llmsim.backends import get_gpu, CpuOverheadSpec
 from llmsim.cli.main import main
-from llmsim.config.config import InferConfig, SimConfig
+from llmsim.config.config import FrameworkConfig, InferConfig, SimConfig
 from llmsim.model.metadata import extract_model_meta
 from llmsim.util.io import (AnalysisResult, analysis_to_dict, report_text)
 
@@ -50,9 +49,16 @@ def test_cli_analyze_deepseek_v3_example(tmp_path):
     text = (out / "report.txt").read_text()
     graph = json.loads((out / "graph.json").read_text())
     assert payload["framework"]["quant"] == "fp8"
-    assert "excl embed" in text and "36," in text
-    assert any(op["name"].startswith("mla_q_a") for op in graph["operators"])
-    assert spec_stats(extract_model_meta(V3)).total_params == \
+    # estimate_flops 修复后重测：active_excl_embed 与 prefill flops 为当前实测值
+    assert "25,595,599,872 excl embed" in text
+    assert "2511.26 TFLOPs" in text
+    # 算子名现为 stage 前缀 + name + 层/quant/kernel 后缀，按 op_type 断言
+    assert any(op["op_type"] == "mla_q_a" for op in graph["operators"])
+    # spec weight_stats 为每卡口径（tp/ep 切分体现在 spec 权重维度上），
+    # 与 CLI 同一套 spec 聚合口径（yaml: tp=8 ep=8）比较 total_params
+    fw_cfg = FrameworkConfig(tp_size=8, ep_size=8)
+    prof = extract_model_meta(V3).model_profile_cls(extract_model_meta(V3), fw_cfg, False)
+    assert prof.spec.weight_stats.total_params == \
         payload["model"]["weights"]["total_params"]
 
 

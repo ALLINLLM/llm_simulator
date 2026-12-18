@@ -23,7 +23,7 @@
 ```bash
 pip install .               # 基础安装
 pip install -e .            # 开发安装
-pip install .[hub,modelscope]  # 联网下载支持（可选）
+pip install .[hub,modelscope]  # 联网下载支持（版本下限）；huggingface_hub/modelscope 已随主依赖安装
 python -m build             # 构建 wheel (dist/llmsim-*.whl)
 ```
 
@@ -46,8 +46,12 @@ llmsim infershape -c examples/analyze_qwen.yaml -o out/ --expand
 llmsim gen-deploy -c examples/analyze_qwen.yaml --shell -o out/
 ```
 
-`out/` 下 `analyze` 会生成 `report.txt` / `report.yaml` / `report.json` /
-`graph.json` / `graph.dot`；`deploy.sh` 由 `gen-deploy --shell` 生成。
+`out/` 下 `analyze` 会生成 `report.txt` / `report.yaml` / `report.json`；
+`graph.json` / `graph.dot` 仅在 profile 产出结构图时生成（解析型 profile 如
+base/generic 无结构图时只有 report 三件套）；`deploy.sh` 由 `gen-deploy --shell` 生成。
+
+注意：示例 yaml 中 `model` 为仓库相对路径，需在仓库根目录执行，
+否则相对路径会被当作 HuggingFace repo id 解析而报错。
 
 - `examples/analyze_qwen.yaml`：vLLM + H200 全特性示例（chunked prefill、
   前缀缓存、量化等开关）。把 `model` 换成 HuggingFace / ModelScope repo id
@@ -56,8 +60,14 @@ llmsim gen-deploy -c examples/analyze_qwen.yaml --shell -o out/
   展示 `framework.name: sglang` 与本地模型目录用法。
 - `examples/analyze_deepseek_v3.yaml`：DeepSeek V3 FP8 + H200 八卡（tp=8）示例；
   配置未显式指定 `quant` 时自动采用 checkpoint 的量化方式。
-- `examples/analyze_deepseek_r1.yaml`：DeepSeek R1 显式示例（`deepseek_r1` 路由到
-  V3 profile + reasoning 分段）。
+- `examples/analyze_deepseek_v32.yaml`：DeepSeek V3.2 示例（TP8+EP8+PP4+fp8）。
+  R1 系列无独立示例：`deepseek_r1` / `deepseek_r1_flash` 经 `model/models/__init__.py`
+  正则路由到 V3 profile + reasoning 分段。
+- `examples/analyze_deepseek_v4.yaml`：DeepSeek V4 示例（HF repo id
+  `deepseek-ai/DeepSeek-V4-Pro`，需联网）。
+- `examples/analyze_kimi.yaml` / `analyze_qwen3_8.yaml` / `analyze_qwen4.yaml`：
+  Kimi / Qwen3.8 / Qwen4 通用参数化评估示例（R28 BaseArchProfile 解析式评估，
+  无结构搭建、仅凭超参估算）。
 - `examples/analyze_parallel.yaml`：并行配置示例（TP×DP×DCP + 采样 + 硬件互联），
   输出含 `[parallel]` 段与 `model.json`。
 - `examples/analyze_deepseek_v3_ep.yaml`：DeepSeek V3 MoE 专家并行（EP==world）示例。
@@ -70,16 +80,17 @@ llmsim gen-deploy -c examples/analyze_qwen.yaml --shell -o out/
 - `examples/analyze_glm5.yaml`：GLM-5.2 示例（GQA 注意力 + MoE FFN
   160 experts top-8 + dense 前缀 + MTP dense 块，`glm5` 路由 GLMProfile）。
 - 离线 mock 模型目录：`examples/models/`（deepseek-v3 / v32 / v4 / v41 /
-  glm5.2 / qwen2.5-7b / mixed-dtype，仅含 config.json）。
+  glm5.2 / qwen2.5-7b-instruct / qwen3.8 / qwen4 / kimi-latest / mixed-dtype，
+  仅含 config.json）。
 
 ## 子命令
 
 | 命令 | 说明 |
 | --- | --- |
 | `llmsim analyze -c CFG [-o DIR] [--expand] [--gpu-yaml F] [--cpu-yaml F]` | 完整分析：显存 / 计算 / 吞吐 + 图与 infershape，输出 report 与 graph |
-| `llmsim infershape -c CFG [-o DIR] [--expand]` | 计算图重建 + 形状推断 + JSON/DOT dump（不跑分析） |
+| `llmsim infershape -c CFG [-o DIR] [--expand] [--gpu-yaml F] [--cpu-yaml F]` | 计算图重建 + 形状推断 + JSON/DOT dump（不跑分析） |
 | `llmsim list-backends [--gpu-yaml F]` | 列出已知 GPU 后端 |
-| `llmsim gen-deploy -c CFG [--framework vllm\|sglang] [--shell -o DIR]` | 生成 vLLM / sglang 启动命令 |
+| `llmsim gen-deploy -c CFG [--framework vllm\|sglang] [--shell -o DIR] [--expand] [--gpu-yaml F] [--cpu-yaml F]` | 生成 vLLM / sglang 启动命令 |
 
 ## 目录结构
 
@@ -95,16 +106,20 @@ src/llmsim/
 │   ├── cpu_scheduler.yaml    #   CPU 调度开销
 │   └── calibration.yaml      #   利用率/通信/碎片系数
 ├── model/
-│   ├── resolver.py           # 本地目录 → HF → ModelScope（config_only=True）
+│   ├── resolver.py           # 本地目录 → HF → ModelScope（只下 config.json，按源硬编码实现）
 │   ├── metadata.py           # config.json → ModelMeta（架构超参 + quant 解析）
 │   ├── registry.py           # Layer/Model 注册中心（layer_type→builder）
 │   ├── stats.py              # WeightStats/WeightComponent 聚合
 │   ├── modelspec.py          # ModelSpec + weight_stats 派生 + spec dump
 │   ├── layers/
-│   │   ├── base_layer.py     # LinearLayer/NormLayer/MoE…（权重承载 WeightSpec）
-│   │   └── deepseek_layers.py# mla_moe/mla_dense/v4_moe builders + 权重公式
+│   │   ├── base_layer.py     # BaseLinearLayer（Replicate/Column/QKV/Row 并行）、
+│   │   │                     #   NormLayer/RopeLayer/AttentionLayer/MoE…（权重承载 WeightSpec）
+│   │   ├── deepseek_layers.py# mla_moe/mla_dense/v4_moe builders + 权重公式
+│   │   ├── sparse_layer.py   # 稀疏注意力 indexer 选择段（mqa logits + topk）
+│   │   └── compress_layer.py # V4 KV 压缩链（compressor_csa / compressor_hca 共用）
 │   ├── operators/            # OperatorSpec 三件套（infer_shapes/flops/memory）
-│   └── models/               # ArchProfile：generic / deepseek（V3/V32/V4）
+│   └── models/               # ArchProfile：base（解析式，qwen3.8/qwen4/kimi 等）/
+│                             #   generic（含 GLMProfile）/ deepseek（V3/V32/V4/V41）
 ├── graph/
 │   ├── ir.py                 # Graph/TensorSpec 三层 IR 装配
 │   ├── infershape.py         # 形状推断 / compute_flops_graph / traffic
@@ -117,6 +132,9 @@ src/llmsim/
 └── util/io.py                # yaml/json 读写、报告渲染（report.txt/json/yaml）
 ```
 
+仓库另有 `docs/`（设计文档）、`examples/test/`（测试辅助示例）、
+根目录 `out_*/`（示例输出）。
+
 ## 模型架构
 https://gitdiagram.com/allinllm/llm_simulator
 
@@ -126,30 +144,31 @@ https://gitdiagram.com/allinllm/llm_simulator
 | --- | --- | --- |
 | 1. 部署性能建模 + 并发/优化开关 + 部署命令 | `sim/`（compute/memory）+ `engine.py` + `deploy/` | TTFT/TPOT/吞吐/显存；chunked prefill、TP/PP、投机解码、前缀缓存、量化；含 MoE 稀疏架构激活参数估算；`gen-deploy` 生成启动命令 |
 | 2. GPU 后端预设 + CPU 调度开销 | `backends/` + `config/gpu_backends.yaml`、`config/cpu_scheduler.yaml` | 内置 910B/H20/H200/B200，支持 `--gpu-yaml` 自定义 |
-| 3. model path + HF/ModelScope 只下 config.json | `model/resolver.py` | 本地目录 → HuggingFace → ModelScope 兜底，`config_only=True` |
+| 3. model path + HF/ModelScope 只下 config.json | `model/resolver.py` | 本地目录 → HuggingFace → ModelScope 兜底，按源硬编码只取 config.json |
 | 4. wheel 打包 + CLI | `pyproject.toml` + `cli/main.py` | `python -m build` 产 wheel；`llmsim` console script |
 | 5-9. 图结构 + infershape + dump + 单卡核查 | `graph/`（ir/infershape/dump） | JSON IR / DOT dump（箭头沿数据流方向、逐层 tensor 命名、折叠展开）；`fits_single` / `cards_needed` 单卡核查 |
 | 10. FP8 混合精度权重统计 + DeepSeek 非标准架构 | `model/`（layers/models/stats）+ `sim/` | 分层权重/FLOPs/KV 估算；`[weights]` 报告与 `report.json/yaml` 的 `model.weights`；DeepSeek V3/R1/V3.2/V4/V4.1 与 GLM-5.2 图与 infershape |
 | 10b. R1 显式支持 + 激活统计细化 + FP8 精修 + 推理 token | `model/` + `sim/` | R1 路由到 V3；`[activation]` 组件激活细分；fp8 e4m3/e5m2 与 block 校验；reasoning 分段 |
-| 11. 三层 IR + 并行/硬件/采样配置 + SP/CP(PCP,DCP)/DP + MoE EP | `graph/ir.py` + `config/config.py` + `sim/` + `deploy/` | `model.json` 分层 dump；sp==tp；world=tp*pp*cp、总卡=dp*world；EP==world；并行语义矩阵落地；新部署 flag |
+| 11. 三层 IR + 并行/硬件/采样配置 + SP/CP(PCP,DCP)/DP + MoE EP | `graph/ir.py` + `config/config.py` + `sim/` + `deploy/` | `model.json` 分层 dump；sp==tp；world=tp*cp、总卡=world*pp（DP 为整模型副本数，不计入 total_cards）；EP==world；并行语义矩阵落地；新部署 flag |
 | 12. 语义层 IR（Graph→ModelSpec→DecodeLayerSpec→LayerSpec） | `model/modelspec.py` + `model/layers/` | `ModelSpec` 装配 embed/decode_layers/lm_head；MLA→fused attn、MoE w13/w2 fused 算子；`lm_head→ParallelLmLayer`（column 并行）；`model.json` 三层层级 dump |
 | 13. 逐 weight 混合 dtype | `comm/quant.py` + `model/metadata.py` + `model/stats.py` | `quantization_config.layer_dtypes` 显式声明每 weight 组 dtype（如 attention=bf16、experts=fp8_e4m3），决策序 `fixed 组件恒自身 > layer_dtypes > quant.method`；显式组件为权威 dtype |
 | 14. 注册中心 + MoE 全算子校准 | `model/registry.py` + `model/operators/` | Layer/Model 注册中心 + OpRegistry（按 ops_dtype 元数据）；infer 规则下沉到 `OperatorSpec.infer_*` |
-| 15/16. LayerSpec 体系 + ops_dtype 归并 + infer 入类 | `model/layers/` + `model/operators/` | LinearLayer 承载 weight 与并行切分；38 个 op_type 归并为 8 类 `ops_dtype`（`matmul/bmm/attention/moe/norm/activation/io/rope`，实例以 `name` 区分）；`infer_shapes/infer_flops/infer_memory` 统一进 `OperatorSpec` |
+| 15/16. LayerSpec 体系 + ops_dtype 归并 + infer 入类 | `model/layers/` + `model/operators/` | LinearLayer 承载 weight 与并行切分；60+ 个细粒度 op_type 归并为 10 类 `ops_dtype`（`matmul/bmm/attention/moe/norm/activation/io/rope/quant/communication`，实例以 `name` 区分）；`infer_shapes/infer_flops/infer_memory` 统一进 `OperatorSpec` |
 | 17. 评估从权重取数 | `graph/infershape.py`（compute_flops_graph/memory_traffic_graph）+ `sim/` | FLOPs/访存量按 LayerSpec 携带的 `WeightSpec` 逐算子取数；FLOPs 统一 ×2（MAC→FLOP）；decode 用平均 `kv_len = kv_base + output_tokens/2` |
 | 18. 权重承载单一来源（R18） | `model/modelspec.py` + `model/layers/`（WeightSpec.kind） | 权重由 ModelSpec/LayerSpec 承载管理；`ModelSpec.weight_specs()` 聚合全部 `WeightSpec`，`weight_stats` 由 spec 权重派生 `WeightStats`（组件名=规范 kind），无 profile 公式回退 |
 | 19. 算子访存量（traffic） | `OperatorSpec.infer_memory` + `graph/infershape.py` | `infer_memory` = 读入 + 读权重（`weight_dims×weight_dtype`）+ 写出字节数；`memory_traffic_graph` 逐算子累计；激活驻留仍走 chunked 估算 |
 
 ## 多维并行（TP/PP/DP/CP/EP + MoE EP）
 
-`framework.parallel` 子块配置各并行维度，语义如下（world = tp×pp×cp，
-总卡数 = dp × world；SP 与 vLLM TP 融合，恒有 `sp == tp`，无独立字段）：
+`framework.parallel` 子块配置各并行维度，语义如下（world = tp×cp
+（单模型副本切分卡数），总卡数 = world × pp；DP 是整模型副本数，
+不改变 total_cards；SP 与 vLLM TP 融合，恒有 `sp == tp`，无独立字段）：
 
 | 维度 | 字段 | 语义 |
 | --- | --- | --- |
 | TP / SP | `tp_size` | 张量并行；vLLM 中序列并行与 TP 融合 |
 | PP | `pp_size` | 流水线并行，按层切分 |
-| DP | `dp_size` | 数据并行，整模型副本数（replica） |
+| DP | `dp_size` | 数据并行，整模型副本数（replica），不计入 total_cards |
 | CP | `cp_size` + `cp_mode` | 上下文并行：`dcp` 切 KV、`pcp` 切 prefill 块、`none` 关闭 |
 | MoE EP | `ep_size` | 专家并行；开启时须覆盖整个并行世界（`ep == world`） |
 
@@ -171,7 +190,7 @@ profile 依据 `model_type` 自动路由（`model/models/`），语义层装配�
 - `DecodeLayerSpec`：单层语义容器（generic dense/moe、`mla_moe`/`mla_dense`/`v4_moe`
   等折叠层型，`num_layers` 记录折叠计数）；
 - `LayerSpec`：单个 kernel/权重层（Linear / Norm / Attention / MixtureOfExperts /
-  ParallelLmLayer / `_WeightsOnlyLayer`…），`lm_head` 以 `ParallelLmLayer`
+  ParallelLmLayer…），`lm_head` 以 `ParallelLmLayer`
   （column 并行、按 TP 切分）呈现。
 
 `analyze` / `infershape` 输出的 `model.json` 按此层级 dump 为
@@ -180,21 +199,22 @@ profile 依据 `model_type` 自动路由（`model/models/`），语义层装配�
 
 ### 算子包（model/operators）与 infer 三件套
 
-算子执行单元归于 `model/operators/`：**38 个细粒度 op_type 归并为 8 类
+算子执行单元归于 `model/operators/`：**60+ 个细粒度 op_type 归并为 10 类
 `ops_dtype`**（实例以 `name` 区分，细粒度标签保留在 `attrs["op_type"]`，
 只读属性 `op_type` 兼容旧 dump/dot/断言）：
 
 | ops_dtype | 实现类 | 默认 dtype | 典型 op_type |
 | --- | --- | --- | --- |
-| `matmul` | `MatmulOperator` / `QuantMatmulOperator` | bf16 | qkv_proj / o_proj / gateup_proj / lm_head / moe_gateup / moe_down |
+| `matmul` | `MatmulOperator` / `QuantMatmulOperator` / `GroupMatmulOperator` / `QuantGroupMatmulOperator` | bf16 | qkv_proj / o_proj / gateup_proj / lm_head / moe_gateup / moe_down（group_matmul / quant_group_matmul 为 MoE 专家分组乘法） |
 | `bmm` | `BmmOperator` | bf16 | 双张量 batched 乘法（MLA absorb 等） |
 | `attention` | `AttentionOp` | bf16 | fused_attn / attn_mla / sparse_attn（window/ratio/topk 有效上下文 infer-in-class） |
 | `moe` | `MoEOp` | fp8 | hash_moe_router 等稀疏路由 |
 | `norm` | `NormOp` | bf16 | rmsnorm 等 |
-| `activation` | `ActivationOp` | bf16 | rope / silu_mul 等 |
+| `activation` | `ActivationOp` | bf16 | silu_mul / gelu / residual_add 等 |
 | `io` | `IoOp` | bf16 | embedding / indexer / compressor / csum / hc 等 |
-| `rope` | `RopeOp` | bf16 | 旋转位置编码 |
+| `rope` | `RotaryEmbeddingOp` | bf16 | 旋转位置编码 |
 | `quant` | `QuantOp` | fp8 | act_quant：x → (x_quant, x_scale)（fp8 在线量化） |
+| `communication` | `AllReduceOp` / `AllGatherOp` / `SendOp` / `ReceiveOp` / `ReduceScatterOp`（dispatch/combine 为子类） | bf16 | allreduce / allgather / dispatch / combine / reducescatter / send / receive（TP/EP world>1 时插入） |
 
 统一由工厂构造，`OperatorSpec` 三件套 `infer_shapes / infer_flops / infer_memory`
 （infershape 驱动器、`compute_flops_graph`、`memory_traffic_graph` 均逐算子调用）：
@@ -202,12 +222,13 @@ profile 依据 `model_type` 自动路由（`model/models/`），语义层装配�
 ```python
 from llmsim.model.operators import create_operator
 
-op = create_operator("l0_qkv", "matmul", inputs=["p"], outputs=["q"],
-                     attrs={"op_type": "qkv_proj",
-                            "weight_dims": [240, 8], "weight_dtype": "bf16"})
-op.infer_shapes([[2, 64, 128]])                    # → [[2, 64, …]]
-op.infer_flops([[2, 64, 128]], {"tokens": 64})     # ×2（MAC→FLOP）
-op.infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)  # 访存量（R19）
+op = create_operator("l0_qkv", "matmul", inputs=["p", "w"], outputs=["q"],
+                     attrs={"op_type": "qkv_proj", "BT": True,
+                            "weight_dims": [768, 128], "weight_dtype": "bf16"})
+op.infer_shapes([[2, 64, 128], [768, 128]])        # → [[2, 64, 768]]
+op.infer_flops([[2, 64, 128], [768, 128]], {"tokens": 64})  # ×2（MAC→FLOP）
+op.infer_memory([[2, 64, 128], [768, 128]], ["bf16", "bf16"],
+                [[2, 64, 768]], ["bf16"])          # 访存量（R19）
 ```
 
 ### 注册中心 API
@@ -242,7 +263,7 @@ rule 函数）。
   （算子 inputs 引用权重名）；禁止只承载权重不出算子的层
   （`_WeightsOnlyLayer` 已删除）。MoE shared expert、MTP、V4
   indexer/mhc/compressor 权重均由真实计算层承载。
-- **FP8 在线量化（R20）**：fp8/int8 权重的 `LinearLayer.op_specs` 输出
+- **FP8 在线量化（R20）**：fp8/int8 权重的 `LayerSpec.op_specs` 输出
   `[QuantOp(x → x_quant, x_scale), QuantMatmulOp(x_quant, x_scale,
   weight_quant, weight_scale)]`；块量化权重附 `{weight}_scale` 静态张量
   （按 weight_block_size 粒度）；quant 输出张量 dtype 由 `link_tensors` 落位
@@ -290,24 +311,25 @@ YAML 中修改，并通过 `--gpu-yaml` 传入。910B 为昇腾，H20/H200/B200 
 ## 模型下载策略
 
 `resolve_model` 优先本地；本地未命中时依次尝试 HuggingFace、ModelScope，
-仅下载 `config.json`（`config_only=True`），据此提取架构超参与参数量，
+仅下载 `config.json`（按源硬编码实现），据此提取架构超参与参数量，
 **不下载全量权重**。离线分析请使用本地模型目录（含 `config.json`）。
 
 ## 校准
 
-`sim/memory.py` 读取 `config/calibration.yaml`（利用率/通信/碎片系数），
+`load_calibration` 定义于 `sim/memory.py`，读取 `config/calibration.yaml`；
+利用率（utilization / pp.util_penalty）、通信（parallel.gather_coef）、前缀缓存
+save_ratio、投机 max_speedup、decode_weights_bounded 等系数由 `sim/compute.py`
+消费，`sim/memory.py` 使用 fragmentation（kv_frag_ratio / act_overhead_ratio）。
 可用真实 benchmark 数据更新以提升准确度。
 
 ## 可选依赖说明
 
-- 联网下载需要 `huggingface_hub`（`pip install .[hub]`）或
-  `modelscope`（`pip install .[modelscope]`）；纯本地分析无需安装。
-- 核心功能无第三方依赖（仅 `pyyaml`）。
+- `huggingface_hub` 与 `modelscope` 为 pyproject.toml 主依赖，
+  `pip install .` 即会安装；`[hub]` / `[modelscope]` extras 仅附加版本下限。
 
 ## 测试
 
 ```bash
+pip install -e .[dev]   # 先安装 dev extra（pytest 等测试依赖）
 python -m pytest
 ```
-
-联网用例标 `network`，默认跳过。

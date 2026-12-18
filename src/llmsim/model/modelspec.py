@@ -1,3 +1,9 @@
+"""ModelSpec 语义层：Graph 之下的模型结构装配与权重统计派生。
+
+层级为 ModelSpec → DecodeLayerSpec → LayerSpec，权重统一由 LayerSpec 承载
+（WeightSpec）；weight_stats / weight_dtype_map / tensor 落位均从 spec 权重
+单一来源派生，不再回退 profile 公式。
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -19,6 +25,12 @@ if TYPE_CHECKING:
 
 @dataclass
 class ModelSpec:
+    """语义层模型容器：embed / decode_layers / lm_head 三大块 + 派生统计。
+
+    decode_layers 中每个 DecodeLayerSpec 以 num_layers 记录折叠复制深度；
+    tensors 收集权重落位后的静态张量（供 infershape 取 shape），parallel/
+    hardware/sampling 为配置快照，随 model.json 一起 dump。
+    """
     id: str = ""
     architecture: str = ""
     config_path: str = ""
@@ -49,6 +61,8 @@ class ModelSpec:
 
     @property
     def operators(self) -> list[OperatorSpec]:
+        """全模型算子平铺列表（embed → decode_layers → lm_head），
+        未标层名的算子补上所属块标签。"""
         out: list[OperatorSpec] = []
         for l in self.embed:
             for o in l.op_specs():
@@ -183,6 +197,8 @@ def layer_dtype_summary(spec: "ModelSpec") -> dict[str, str]:
 
 def dump_spec_json(spec: "ModelSpec", *, parallel=None, hardware=None,
                    sampling=None, num_layers: int | None = None) -> dict:
+    """ModelSpec → model.json 三层层级 dump（embed_ops / layers / lm_head_ops），
+    附 dtype 汇总与 parallel / hardware / sampling 配置快照。"""
     from dataclasses import asdict
 
     def asdict_or_none(x):

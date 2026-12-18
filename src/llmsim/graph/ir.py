@@ -1,3 +1,10 @@
+"""计算图 IR：Graph / TensorSpec 与 producer-consumer 拓扑装配。
+
+Graph 是三层 IR 的最外层容器（Graph → ModelSpec → DecodeLayerSpec → LayerSpec），
+内部持有 ModelMeta + ModelSpec，并把算子的输入/输出名回填到 TensorSpec 上，
+供 infershape / dump / sim 各子系统共用。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -13,6 +20,8 @@ if TYPE_CHECKING:
 
 @dataclass
 class TensorSpec:
+    """图上单个张量的静态信息（名字/dtype/shape/数据流上下游）。"""
+
     name: str
     dtype: str = "bf16"
     shape: list = field(default_factory=list)
@@ -46,6 +55,13 @@ class TensorSpec:
 
 @dataclass
 class Graph:
+    """计算图容器：算子与张量的顶层 IR。
+
+    构造时即派生 weight_stats（权重显存/FLOPs/激活参数的单一来源）并完成
+    producer/consumer 链接；expanded=False 表示折叠图，decode 层按
+    num_layers 计数而非逐层展开。
+    """
+
     meta: ModelMeta
     spec: "ModelSpec"
     tp_size: int = 1

@@ -76,6 +76,8 @@ class DispatchOp(ReduceScatterOp):
     """EP：按 topk 路由将 token a2a 分发至专家所在卡。"""
     kernel: str = "dispatch"
     def infer_shapes(self, in_shapes):
+        # a2a 沿激活主导维收缩（/ep_size）：decode（b>s）收缩 batch 维，
+        # prefill 收缩 seq 维——两阶段 token 布局不同
         b, s = self._b_s(in_shapes)
         if b > s:
             self.attrs["communication_ops_axis"] = 0
@@ -88,6 +90,7 @@ class CombineOp(AllGatherOp):
     """EP：专家输出 a2a 回聚并按 topk 权重归约。"""
     kernel: str = "combine"
     def infer_shapes(self, in_shapes):
+        # 与 DispatchOp 对称：回聚轴同样按 decode/prefill 选 batch/seq 维
         b, s = self._b_s(in_shapes)
         if b > s:
             self.attrs["communication_ops_axis"] = 0

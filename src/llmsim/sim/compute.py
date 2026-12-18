@@ -1,3 +1,10 @@
+"""部署性能估算：FLOPs → TTFT / TPOT / 吞吐。
+
+从 ArchProfile（graph 驱动或解析公式）取 FLOPs，除以校准后的有效算力，
+再叠加通信、CPU 调度、权重流式带宽下限与投机解码加速，得到单次推理的
+核心时间指标。所有可调系数来自 calibration.yaml（load_calibration）。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -11,6 +18,8 @@ from ..config.config import FrameworkConfig, InferConfig
 
 @dataclass
 class ComputeResult:
+    """单次推理（1 request prefill + batch decode）的估算结果，时间单位为秒/毫秒。"""
+
     prefill_flops: int
     decode_flops_per_token: float
     prefill_time_s: float
@@ -28,6 +37,11 @@ class ComputeResult:
 
 
 def _utilization(fw: FrameworkConfig, gpu: GPUSpec, calib: dict) -> float:
+    """有效算力利用率（标称 TFLOPS 的折扣），覆盖粒度逐级变细。
+
+    优先级：per_backend（具体 GPU 型号）> per_framework（vLLM/sglang 调度差异）
+    > default；PP 流水线存在 bubble，再乘 util_penalty。
+    """
     util = calib.get("utilization", {})
     base = float(util.get("default", 0.45))
     base = float(util.get("per_framework", {}).get(fw.framework, base))
@@ -38,12 +52,18 @@ def _utilization(fw: FrameworkConfig, gpu: GPUSpec, calib: dict) -> float:
 
 
 def _bw(meta, fw, gpu, hardware) -> float:
+    """互连带宽 GB/s：显式 hardware 覆盖优先，否则用 GPU 预设值。"""
     if hardware is not None and hardware.interconnect_bw_gbps > 0:
         return hardware.interconnect_bw_gbps
     return gpu.interconnect_bw_gbps
 
 
 def _comm_seconds(meta, fw, gpu, hardware, calib, tokens: int) -> float:
+    """CP 切分后的 all-gather 通信时间；未启用 CP（或 mode=none）时为 0。
+
+    每卡收集其余 cp_size-1 份激活：字节数 = gather_coef × tokens × hidden × dtype，
+    其中 (div-1)/div 是 ring all-gather 的实际传输量（自己那份不用发）。
+    """
     par = fw.parallel
     if par.cp_size > 1 and par.cp_mode in ("dcp", "pcp"):
         div = par.cp_size
@@ -100,6 +120,12 @@ def _flops_decode_token(prof: "ArchProfile", calib: dict, tp: int = 1, kv_len: i
 def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
                      cpu: CpuOverheadSpec, infer: InferConfig, calib: dict | None = None,
                      mem=None, hardware=None) -> ComputeResult:
+    """核心估算入口：prefill/decode FLOPs + 时间指标 + 吞吐 + TTFT/TPOT。
+
+    时间 = FLOPs / 有效算力（utilization 校准后），decode 取 GPU 与 CPU 开销的
+    max（batch 内所有请求同步步进，慢的一方决定步时）；TPOT 按 eff_batch 摊到
+    每 request。吞吐按 DP replica 数线性扩展。
+    """
     calib = calib or load_calibration()
     if hardware is None:
         hardware = getattr(fw, "hardware", None)
@@ -119,10 +145,13 @@ def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framew
     reasoning_tokens = max(int(getattr(smp, "reasoning_tokens", 0)), 0)
     system_tokens = max(int(getattr(smp, "system_tokens", 0)), 0)
     answer_tokens = output_tokens
+    # 思考 token 计入 prefill 负载：建模上视作"提交给引擎一次性算完的前缀"，
+    # 输出阶段只拆出可见答案部分的时间
     prefill_input = input_tokens + system_tokens + reasoning_tokens
 
     eff_input = prefill_input
     if fw.prefix_caching.enabled:
+        # 命中的前缀不重算，命中比例 × save_ratio（缓存命中也仍有少量开销）
         save = float(calib.get("prefix_caching", {}).get("save_ratio", 0.9))
         eff_input = max(1, int(prefill_input * (1 - fw.prefix_caching.prefix_hit_ratio * save)))
 
@@ -136,6 +165,7 @@ def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framew
 
     kv_base = input_tokens + system_tokens
     # decode 用平均 KV 长度（摊薄首 token 后的均值），至少 1
+    # 注意：reasoning token 生成期间 KV 持续增长，此处用终点均值近似全程
     per_tok = _flops_decode_token(archprofile_obj, calib, tp=par.tp_size,
                                   kv_len=max(kv_base + output_tokens // 2, 1), ep=ep)
     if par.cp_mode == "dcp":
@@ -153,6 +183,8 @@ def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framew
     gpu_bound = t_gpu_decode_step >= t_cpu_decode_step
 
     if calib.get("decode_weights_bounded", True):
+        # 显存带宽下限：decode 每 token 至少要把本卡分到的全部权重读一遍
+        # （roofline：FLOPs 往往不足以表达 decode 的带宽瓶颈）
         param_bytes = archprofile_obj.weight_stats.total_params * DTYPE_BYTES.get(fw.quant, 2.0) / fw.tp_size / max(fw.pp_size, 1)
         t_stream = param_bytes / (gpu.mem_bw_gbps * 1e9)
         decode_step_time_s = max(decode_step_time_s, t_stream * eff_batch)
@@ -160,6 +192,7 @@ def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framew
             gpu_bound = True
 
     if fw.spec_decode.enabled:
+        # 一次验证 num_spec_tokens 个 draft token：命中 hr×n 个则少跑 n 个串行步
         hr = fw.spec_decode.draft_hit_rate
         max_speedup = float(calib.get("spec_decode", {}).get("max_speedup", 3.0))
         speedup = min(max(1.0, hr * fw.spec_decode.num_spec_tokens), max_speedup)
@@ -172,10 +205,12 @@ def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framew
     first_chunk_flops = _flops_prefill(archprofile_obj, min(chunk, eff_input), max(num_req_replicas, 1), calib,
                                        tp=par.tp_size, ep=ep)
     first_chunk_time = first_chunk_flops / tflops
+    # 排队等待：同一 replica 内排在前面的请求各占一个 chunk 窗口
     queue_wait = first_chunk_time * max(0, num_req_replicas - 1)
     ttft_s = first_chunk_time + queue_wait
 
     if reasoning_tokens > 0:
+        # think/answer 拆分：think 段按独立 prefill 算，answer 时间 = 总 prefill - think
         think_flops = _flops_prefill(archprofile_obj, max(1, system_tokens + reasoning_tokens),
                                      max(num_req_replicas, 1), calib, tp=par.tp_size, ep=ep)
         think_time_s = think_flops / tflops

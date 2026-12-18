@@ -1,3 +1,8 @@
+"""GEMM 类算子：matmul/bmm（含量化、MoE group 变体）、attention 与 mHC 融合块。
+
+口径约定：FLOPs = 2·M·K·N（MAC×2）；M 对 MoE gateup 额外乘 TOPK（每 token
+选 TOPK 专家），down_proj 的 M 已含 topk 维不再重复乘。访存量 = 读激活 +
+读权重 + 写输出（quant 变体按 1B fp8 权重 / fp32 scale 逐项计）。"""
 from __future__ import annotations
 from functools import reduce
 
@@ -10,9 +15,12 @@ class BmmOperator(OperatorSpec):
     （spec 权威口径；MoE 的 inputs[1] 是 routing 辅助张量而非 matmul 操作数）。"""
     kernel: str = "bmm"
     def _weight_shape(self, in_shapes):
+        # 权重形状以 attrs["weight_dims"] 为权威（spec 口径），inputs[1] 仅为运行时备选
         return in_shapes[1] or self.attrs.get("weight_dims")
 
     def infer_shapes(self, in_shapes):
+        """输出 [*A[:-1], N]；BT=True 表示权重以 (N,K) 转置布局存储（如
+        qkv 拆分场景），此时 K/N 取 B[-1]/B[-2] 对调。"""
         BT = self.attrs.get("BT", False)
         A = in_shapes[0]
         B = self._weight_shape(in_shapes)
@@ -34,6 +42,8 @@ class BmmOperator(OperatorSpec):
 
 
 class MatmulOperator(BmmOperator):
+    """稠密 matmul（qkv_proj/o_proj/lm_head 等）：FLOPs 与 bmm 同式，
+    attrs["topk"]>1 时按每 token 复制 topk 份输入（如 mtp/lm_head 投机展开）。"""
     kernel: str = "matmul"
 
     def infer_flops(self, in_shapes, ctx=None):
@@ -53,8 +63,12 @@ class QuantMatmulOperator(MatmulOperator):
     
     
 class GroupMatmulOperator(MatmulOperator):
+    """MoE 专家分组 GEMM：inputs[-1] 为 topk_ids，其末维即 TOPK。
+
+    gateup 阶段每 token 经 TOPK 专家 → 输出 [.., TOPK, N]；down 阶段
+    输入已带 TOPK 维 → 输出 [.., N]。"""
     kernel: str = "group_matmul"
-    
+
     def infer_shapes(self, in_shapes):
         BT = self.attrs.get("BT", False)
         A = in_shapes[0]
@@ -118,6 +132,8 @@ class AttentionOp(OperatorSpec):
         self.kv_types = self.attrs.get("kv_types", {}) or {}
 
     def infer_shapes(self, in_shapes):
+        """输出 [b, s, n·hd_v]：hd_v 优先从独立 v 张量（inputs[2]）反推，
+        否则取 attrs（sdpa/sliding 有独立 v；MLA 吸收态 v_head_dim=head_dim）。"""
         b, s = self._b_s(in_shapes)
         n = self.attrs.get("num_heads") or 1
         n_kv = self.attrs.get("num_kv_heads") or n
@@ -128,6 +144,8 @@ class AttentionOp(OperatorSpec):
         return [[b, s, n * hd_v]]
 
     def _kv_eff(self, kv: int, kv_type: str) -> int:
+        """物理 kv_len → 单输入有效上下文：window 取滑窗截断、ratio 取压缩
+        层折叠后的长度、index_topk 再截为稀疏检索命中数——可叠加生效。"""
         window = self.attrs.get("window")
         ratio = self.attrs.get("ratio")
         topk = self.attrs.get("index_topk")
@@ -140,11 +158,16 @@ class AttentionOp(OperatorSpec):
         return kv
 
     def _heads(self) -> tuple[int, int]:
+        """模型级 (q heads, kv heads)：优先 attrs，未声明则 MHA 回退 n_kv=n
+        （GQA 只在 attrs 显式给出 num_kv_heads 时才成立）。"""
         n = int(self.attrs.get("num_heads") or self.attrs.get("num_heads_per_card") or 0)
         n_kv = int(self.attrs.get("num_kv_heads") or n or 1)
         return n, n_kv
 
     def infer_flops(self, in_shapes, ctx=None):
+        """FLOPs = 4·b·q·kv_eff·n·d：QK^T 与 PV 各 2·q·kv·d（×2 MAC→FLOP）；
+        MLA/sparse 吸收态无独立 v_head_dim 项（d_v=d）。decode 时 q=1、
+        kv 取 ctx["kv_len"]。"""
         b, s = self._b_s(in_shapes)
         n, n_kv = self._heads()
         d = int(self.attrs.get("head_dim") or 0)
@@ -186,8 +209,10 @@ class AttentionOp(OperatorSpec):
 
 
 class MqaLogitsOperator(AttentionOp):
+    """MQA logits 双算子（索引器打分）：单共享 KV 对 q 逐 head 算内积，
+    输出 logits 沿 kv 维拼接各 kv_types 输入的有效长度。"""
     kernel: str = "mqa_logists"
-    
+
     def infer_shapes(self, in_shapes):
         A = in_shapes[0]
         kv = in_shapes[1][1]
@@ -203,7 +228,8 @@ class MqaLogitsOperator(AttentionOp):
         d = hd//n
         # FLOPs 用模型级 head 数（未按 tp 切分），compute_flops_graph 内部 ÷tp；
         # 与 shape 的 num_heads_per_card 解耦，避免二次除 tp。
-        
+
+        # 首行赋值恒被下一行覆盖，保留原状
         kv = in_shapes[1][1]
         kv = 0
         for kv_idx, kv_type in self.kv_types.items():

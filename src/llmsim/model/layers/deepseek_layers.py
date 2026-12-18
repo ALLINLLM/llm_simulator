@@ -32,6 +32,7 @@ def _wdt(meta, kind: str) -> str:
 
 
 def _w(meta, name: str, dims, kind: str) -> WeightSpec:
+    """自然张量形状权重：dtype 按 layer_dtypes > 默认（_wdt）解析，scale 随权重绑定。"""
     w = WeightSpec(name=name, dims=list(dims), kind=kind)
     w.dtype = resolve_component_dtype(meta, kind, _wdt(meta, kind))
     w.bind_scale(meta.quant)   # R25：scale 随 weight 管理
@@ -179,6 +180,8 @@ def _mla_attn_layers(meta, parallel, suffix, t, inp_pre, li, expand) -> list:
                         [t("q")], [t("qn"), t("qr")],
                         attrs={"axis":-1, "split_ratio":[qn/qr, 1]}),
         
+        # KV 投影到单 latent（kl+qr）：缓存从逐头 MHA KV 降为 MQA latent，
+        # 这是 MLA 省显存的核心；latent 全卡一致故不切分（tp=None）
         ReplicateLinearLayer(f"mla_kv_a{suffix}", [t("x_pre")], [t("kv_latent")],
                     op_type="mla_kv_a",
                     weight=_w(meta, f"w_kv_a{suffix}", [kl + qr, h], "mla"),
@@ -195,7 +198,9 @@ def _mla_attn_layers(meta, parallel, suffix, t, inp_pre, li, expand) -> list:
                 [inp_pre[-1], t("qr"), t("kv_latent_rope")], [t("qr_o"), t("kv_latent_rope_o")],
                 head_dim=meta.head_dim, max_position_embeddings=mpe, rotary_dim=qr),
         
-        # absorb k
+        # absorb k：权重吸收（weight absorption）——q_nope 先乘 W_UK^T
+        # （[nh, kl, qn] bmm），使注意力只需对 kl 维 latent 做 QK，
+        # KV 缓存保持单 latent 而非展开后的逐头 K
         _KernelLayer(f"reshape_qn{suffix}", "reshape",
                                 [t("qn")], [t("qn_4d")],
                                 attrs={"axis":[[2]], "shapes":[[-1, qn]]}),
@@ -237,6 +242,8 @@ def _mla_attn_layers(meta, parallel, suffix, t, inp_pre, li, expand) -> list:
         _KernelLayer(f"transpose_attn{suffix}", "transpose",
                         [t("ctx_4d")], [t("ctx_4dt")],
                         attrs={"permute":[2,0,1,3]}),
+        # absorb v：对称地吸收 W_UV（[nh, vd, kl] bmm），把 kl 维上下文
+        # 映回 vd 维头输出，避免缓存展开后的 V
         ColumnParallelLinearLayer(f"absorb_v{suffix}", [t("ctx_4dt")], [t("ctx_absorbv")],
                         op_type="bmm",
                         weight=_w(meta, f"w_qn_absorbv{suffix}", [nh, vd, kl], "mla"),
@@ -438,6 +445,9 @@ def _v4_decode_layer(meta, parallel, li, expand, current_layers, inp=None):
 
 
 def _v4_layer(meta, parallel, li, expand, lt, mlp_type, inp_stream) -> DecodeLayerSpec:
+    """V4 单层装配：mhc 前后处理 + qkv latent（ql+hd 联合投影）+ SWA topk
+    （sliding）/ indexer+compressor（csa/hca）+ o_groups 分组 o_proj（低秩 ol）
+    + MoE（hash_moe/moe）。"""
     h = meta.hidden_size
     hd = meta.head_dim
     mi = meta.moe_intermediate_size or meta.intermediate_size
@@ -445,6 +455,8 @@ def _v4_layer(meta, parallel, li, expand, lt, mlp_type, inp_stream) -> DecodeLay
     topk = meta.num_experts_per_tok or 1
     nh = meta.num_attention_heads
     nkv = meta.num_key_value_heads
+    # mhc（head compression）通道数：2+m 个通道 × 每通道维 m*h；
+    # mhc_pre/post 与 hc_head 共享该形状（fn/scale/base 三件 float32 张量）
     mix_hc = (2 + meta.hc_mult) * meta.hc_mult
     hc_dim = meta.hc_mult * h
     ql = meta.q_lora_rank or 0
@@ -562,16 +574,17 @@ def _v4_layer(meta, parallel, li, expand, lt, mlp_type, inp_stream) -> DecodeLay
         AttentionLayer(f"sparse_attn{suffix}", 
                        [t("q_3d"), t("swa_k"), t("swa_k"), t("swa_k_value"), t("swa_k_indice")] + compress_layers_outputs + indexer_out_post, 
                        [t("ctx")],
-                        impl="sparse_attn", num_heads=nh,
-                        num_kv_heads=nkv, head_dim=hd,
+                        impl="sparse_attn", head_dim=hd,
                         parallel=parallel,
-                        extra=mla_attrs),
+                        **mla_attrs),
         _KernelLayer(f"reshape_ctx{suffix}", "reshape",
                                         [t("ctx")], [t("ctx_reshape")],
                                         attrs={"axis":[[2]], "shapes":[[local_group, -1]]}),
         _KernelLayer(f"transpose_ctx_reshape{suffix}", "transpose",
                                                 [t("ctx_reshape")], [t("ctx_reshapet")],
                                                 attrs={"permute":[2,0,1,3]}),
+        # 分组输出投影：ctx 先按 o_groups 分组 reshape，组内 bmm 降到低秩 ol，
+        # 再经 o_proj（[h, group*ol]）回 hidden；TP 时组数按 tp_size 折减
         ReplicateLinearLayer(f"grouped_o_a{suffix}", [t("ctx_reshapet")], [t("o_latent")],
                             op_type="bmm", 
                             weight=_w(meta, f"grouped_o_a{suffix}.weight", [local_group, ol, (nh/parallel.tp_size)*hd//local_group], "attention"),
@@ -717,6 +730,8 @@ def build_deepseek_spec(meta, framework_config: "FrameworkConfig", expand: bool,
         weight=_w(meta, "embed.weight", [meta.vocab_size, h], "embed"),
         parallel=framework_config.parallel))
     if _is_v4(meta):
+        # V4 头压缩体系：embed 后 unsqueeze+expand 出 hc 通道维进入 decode，
+        # 尾流经 hc_collapse（hc_head）折叠回 h 再接最终 norm/lm_head
         ms.add_embed(_KernelLayer(f"embed_hc_unsqueeze", "unsqueeze",
                              ["x_embed"], ["x_embed_unsqueeze"],
                              attrs={"axis":[-2]}))

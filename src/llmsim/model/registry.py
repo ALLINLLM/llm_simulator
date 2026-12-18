@@ -19,6 +19,8 @@ class LayerEntry:
 
 
 class LayerRegistry:
+    """layer_type → builder 模板表；builder 签名约定为 (meta, tp, li, expand)。"""
+
     def __init__(self):
         self._builders: dict[str, LayerEntry] = {}
 
@@ -50,6 +52,12 @@ def register_layer(layer_type: str, builder=None):
 
 
 class ModelRegistry:
+    """model_type/architecture 正则 → ArchProfile 类的有序匹配表。
+
+    先注册者优先命中；profile_for 同时尝试 model_type 与 architecture 两个
+    字符串，命中后若 profile 提供 for_type 工厂则由其细化子类。
+    """
+
     def __init__(self):
         self._models: list[tuple[str, object, str]] = []
 
@@ -63,6 +71,7 @@ class ModelRegistry:
         return list(self._models)
 
     def profile_for(self, model_type: str, arch: str = "") -> object | None:
+        """按注册序返回首个正则命中的 profile（或其 for_type 细化实例）。"""
         import re
         for pattern, cls, _fam in self._models:
             if re.match(pattern, model_type) or re.match(pattern, arch):
@@ -74,4 +83,5 @@ _model_registry = ModelRegistry()
 
 
 def register_model(pattern: str, profile_cls, family: str = "") -> None:
+    """注册架构匹配规则：pattern 为作用于 model_type/architecture 的正则。"""
     _model_registry.register(pattern, profile_cls, family)

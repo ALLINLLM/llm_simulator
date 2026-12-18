@@ -1,3 +1,8 @@
+"""IO 与报告工具。
+
+yaml/json 读写、dataclass → 纯 dict 的递归转换、AnalysisResult 聚合与
+文本报告渲染（report.txt）；report.json/yaml 共用 analysis_to_dict 的输出。
+"""
 from __future__ import annotations
 import json
 import yaml
@@ -21,6 +26,7 @@ def load_yaml(path: str | Path) -> dict[str, Any]:
 
 
 def load_yaml_merge(*paths: str | Path) -> dict[str, Any]:
+    """依次合并多个 yaml（后者覆盖前者）；注意是顶层 dict.update，非深层合并。"""
     merged: dict[str, Any] = {}
     for p in paths:
         merged.update(load_yaml(p))
@@ -42,6 +48,7 @@ def dump_json(obj: dict, path: str | Path) -> Path:
 
 
 def dataclass_dict(obj: Any, depth: int = 0) -> Any:
+    """递归把 dataclass（含容器内元素）转成纯 dict，供 json/yaml 序列化；depth 上限防循环引用。"""
     if depth > 12:
         return {"__truncated__": True}
     if isinstance(obj, dict):
@@ -56,6 +63,7 @@ def dataclass_dict(obj: Any, depth: int = 0) -> Any:
 
 
 def pkg_config_path(name: str) -> Path:
+    """包内置配置文件路径（llmsim/config/<name>，随 wheel 安装、离线可用）。"""
     return Path(files("llmsim").joinpath("config", name))  # type: ignore[arg-type]
 
 
@@ -67,6 +75,10 @@ def format_gb(gb: float) -> str:
 
 @dataclass
 class AnalysisResult:
+    """一次完整分析的结果聚合：模型元数据、架构档案、GPU/框架配置与显存/计算估算。
+
+    字段用字符串前向引用声明，避免本模块与 model/sim 模块循环导入。
+    """
     meta: "ModelMeta"
     archprofile_obj: "ArchProfile"
     gpu: "GPUSpec"
@@ -77,6 +89,7 @@ class AnalysisResult:
     
 
 def report_text(result) -> str:
+    """渲染人类可读报告（report.txt）：[weights]/[activation]/[parallel]/[memory]/[compute]/[sampling] 各段。"""
     fw = result.fw
     lines = []
     lines.append("=" * 60)
@@ -142,6 +155,10 @@ def report_text(result) -> str:
     return "\n".join(lines)
 
 def analysis_to_dict(result: AnalysisResult) -> dict:
+    """AnalysisResult → 可 json/yaml 序列化的嵌套 dict（report.json/yaml 共用）。
+
+    model.weights 附上 active_components；profile 类只保留 __name__（类对象不可序列化）。
+    """
     model = dataclass_dict(result.meta)
     if result.archprofile_obj.weight_stats:
         ws = result.archprofile_obj.weight_stats
@@ -161,6 +178,7 @@ def analysis_to_dict(result: AnalysisResult) -> dict:
     }
     
 def issue_levels(issues) -> dict[str, int]:
+    """按 level 聚合诊断条目计数（error/warn/info）。"""
     out = {"error": 0, "warn": 0, "info": 0}
     for i in issues or []:
         out[i.level] = out.get(i.level, 0) + 1

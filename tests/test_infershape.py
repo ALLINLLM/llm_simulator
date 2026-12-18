@@ -37,16 +37,20 @@ def test_dense_fused_attention_shapes():
 def test_dense_tp2_split():
     g = build_graph(meta(), tp_size=2)
     infer_shapes(g, batch=1, seq=4)
-    # 张量 shape 全宽（spec 权威）；每卡切分经 attrs 表达
-    assert g.tensor("qkv").shape == [1, 4, (8 + 2 * 4) * 16]
-    assert g.tensor("ctx").shape == [1, 4, 8 * 16]
+    # tp=2 时张量 shape 为每卡口径（全宽 = shape * tp）；数据重聚由
+    # *_allreduce 通信算子承托（attrs 记录 world_size）
+    assert g.tensor("qkv").shape == [1, 4, (8 + 2 * 4) * 16 // 2]
+    assert g.tensor("ctx").shape == [1, 4, 8 * 16 // 2]
     qkv = next(o for o in g.operators if o.op_type == "qkv_proj")
-    assert qkv.attrs["out_dim_per_card"] == (8 + 2 * 4) * 16 // 2
-    assert qkv.attrs["num_heads_per_card"] == 4
-    assert qkv.attrs["num_kv_heads_per_card"] == 2
+    # qkv_proj attrs 记录全量头数（每卡切分体现在张量 shape 上）
+    assert qkv.attrs["num_attention_heads"] == 8
+    assert qkv.attrs["num_key_value_heads"] == 4
     attn = next(o for o in g.operators if o.op_type == "attn")
-    assert attn.attrs["num_heads_per_card"] == 4
-    assert attn.attrs["num_kv_heads_per_card"] == 2
+    # attention attrs 为每卡口径
+    assert attn.attrs["num_heads"] == 4            # 8 // tp
+    assert attn.attrs["num_kv_heads"] == 2         # 4 // tp
+    ar = next(o for o in g.operators if o.op_type == "allreduce" and "o_proj" in o.name)
+    assert ar.attrs["world_size"] == 2
 
 
 def test_validation_catches_bad_input():

@@ -19,7 +19,19 @@ def profile(**over):
 
 
 def est(prof, fw=None, infer=None, **kw):
-    return compute_estimate(prof, prof.meta, fw or FrameworkConfig(), get_gpu("h200"),
+    """按 SIMWorker 的装配口径估算：profile 以当前 FrameworkConfig 重建。
+
+    graph 驱动路径的 TP/EP 缩放由建图时的权重/形状切分承担（compute_flops_graph
+    的 tp/ep 参数仅为兼容占位），因此并行缩放测试必须先按 fw 建图再估算。
+    """
+    fw = fw or FrameworkConfig()
+    cls = prof.meta.model_profile_cls
+    if cls is None:
+        from llmsim.model.models import get_profile
+        cls = get_profile({"model_type": prof.meta.model_type,
+                           "architectures": [prof.meta.architecture]})
+    built = cls(prof.meta, fw)
+    return compute_estimate(built, built.meta, fw, get_gpu("h200"),
                             CpuOverheadSpec(), infer or InferConfig(32, 16), **kw)
 
 
@@ -62,11 +74,13 @@ def test_prefix_caching_reduces_prefill():
 
 
 def test_tp_reduces_time_and_scales_prefill():
+    """graph 路径的 TP 缩放：权重/形状在建图时按 tp_size 切分，单卡 FLOPs 减半。"""
     p = profile()
     r1 = est(p, FrameworkConfig(tp_size=1), InferConfig(64, 32))
     r2 = est(p, FrameworkConfig(tp_size=2), InferConfig(64, 32))
+    assert r2.prefill_flops == pytest.approx(r1.prefill_flops / 2, rel=0.05)
     assert r2.prefill_time_s < r1.prefill_time_s
-    assert r2.prefill_flops < r1.prefill_flops and r2.ttft_s < r1.ttft_s
+    assert r2.ttft_s < r1.ttft_s
 
 
 def test_reasoning_tokens_add_to_prefill():
@@ -85,6 +99,7 @@ def test_moe_decode_flops_bounded_by_active():
 
 
 def test_sp_dp_cp_ep_parallelism():
+    """SP(=TP，建图时切分)、DP(吞吐线性扩展)、PCP/DCP(compute_estimate 按 cp 收缩)。"""
     p = profile()
     assert FrameworkConfig(tp_size=2).parallel.sp_size == 2
     r1 = est(p, FrameworkConfig(tp_size=1), InferConfig(64, 32))
@@ -102,15 +117,21 @@ def test_sp_dp_cp_ep_parallelism():
 
 
 def test_ep_splits_expert_flops():
-    p = profile(num_hidden_layers=2, hidden_size=64, num_attention_heads=4,
-                num_key_value_heads=4, intermediate_size=128, moe_intermediate_size=32,
+    """MoE 专家切分：专家权重按 tp×cp/ep 的 world 在建图时切分，
+    ep_size=8（每专家单卡）与纯 TP=8 的单卡专家 FLOPs 等价，
+    均为 serial 的 1/8 量级；EP 额外引入 dispatch/combine 通信算子。"""
+    p = profile(num_hidden_layers=2, hidden_size=64, num_attention_heads=8,
+                num_key_value_heads=8, intermediate_size=128, moe_intermediate_size=32,
                 n_routed_experts=16, n_shared_experts=1, num_experts_per_tok=2,
                 first_k_dense_replace=0, kv_lora_rank=8, q_lora_rank=16,
                 qk_nope_head_dim=8, qk_rope_head_dim=4, v_head_dim=8,
                 architectures=["DeepseekV3ForCausalLM"], model_type="deepseek_v3")
     serial = est(p, FrameworkConfig(tp_size=1), InferConfig(64, 32))
+    tp = est(p, FrameworkConfig(tp_size=8), InferConfig(64, 32))
     ep = est(p, FrameworkConfig(tp_size=8, ep_size=8), InferConfig(64, 32))
     assert ep.prefill_flops < serial.prefill_flops
+    # 纯 TP 与 EP 对专家权重的切分粒度一致（world=8），单卡专家 FLOPs 相同
+    assert tp.prefill_flops == pytest.approx(ep.prefill_flops, rel=0.05)
 
 
 def test_comm_time_added_for_cp_only():

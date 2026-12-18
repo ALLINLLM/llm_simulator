@@ -1,3 +1,4 @@
+"""层定义统一出口：re-export base_layer 的层/权重类型，供 modelspec 等使用。"""
 from .base_layer import (
     AttentionLayer, LayerSpec,
     BaseLinearLayer, ReplicateLinearLayer, ColumnParallelLinearLayer, RowParallelLinearLayer,

@@ -1,3 +1,9 @@
+"""模型架构 profile 注册与路由入口。
+
+按 config.json 的 ``model_type``/``architectures`` 正则匹配，把模型路由到
+对应的 ArchProfile（deepseek V3/V32/V4/V41、glm5、base 解析式评估、generic
+兜底），是 graph 建模链路中"选哪套架构公式"的单一决策点。
+"""
 from __future__ import annotations
 
 from ..registry import _model_registry, register_model
@@ -29,6 +35,7 @@ _register_defaults()
 
 
 def get_profile(config: dict) -> ArchProfile:
+    """按 model_type → architectures 顺序匹配注册表；全不命中时兜底 GenericProfile。"""
     model_type = str(config.get("model_type") or "").lower()
     arch = str((config.get("architectures") or [""])[0]).lower()
     prof = _model_registry.profile_for(model_type, arch)

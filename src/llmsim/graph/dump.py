@@ -1,3 +1,9 @@
+"""计算图导出：graph.json（JSON IR）、graph.dot（可视化）与 model.json（三层语义 IR）。
+
+graph_to_dict 把算子/张量/issues 序列化为可 diff 的 JSON；dump_dot 渲染
+数据流方向的 DOT 图，折叠图用虚拟节点表示未展开的其余层。
+"""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,6 +14,8 @@ from llmsim.util.io import dataclass_dict, dump_json as _dump_json
 
 
 def graph_to_dict(graph: Graph, issues=None) -> dict:
+    """Graph → 可序列化 dict：model 元信息 + 算子/张量（含 shape、dtype、
+    producer/consumers）+ 结构核查 issues，是 graph.json 的唯一内容来源。"""
     ops = []
     for op in graph.operators:
         ops.append({
@@ -43,6 +51,8 @@ def dump_json(graph: Graph, out_dir, issues=None) -> Path:
 
 
 def write_spec(outdir, graph: Graph, hardware=None, sampling=None, parallel=None) -> Path:
+    """dump model.json：按 Graph → ModelSpec → DecodeLayerSpec 三层层级输出，
+    附 parallel/hardware/sampling 配置快照。"""
     from ..model.modelspec import dump_spec_json
     return _dump_json(dump_spec_json(graph.spec, parallel=parallel, hardware=hardware,
                                      sampling=sampling, num_layers=graph.num_layers),
@@ -50,6 +60,12 @@ def write_spec(outdir, graph: Graph, hardware=None, sampling=None, parallel=None
 
 
 def dump_dot(graph: Graph, out_dir) -> Path:
+    """导出 graph.dot：箭头沿数据流方向（tensor → 算子 → tensor）。
+
+    折叠图（expand=False）只展开首个 decode layer，其余层画为虚线虚拟节点
+    `layer_more_N`，并补 `<stream>_final` 张量把退出层输出接回进入层输入，
+    使 DOT 拓扑与真实 N 层循环语义一致。
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "graph.dot"
