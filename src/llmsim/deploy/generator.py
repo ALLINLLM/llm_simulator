@@ -113,6 +113,8 @@ def gen_deploy(model_path: str, meta: ModelMeta, fw: FrameworkConfig,
                framework: str | None = None,
                total_params: int | None = None) -> DeployPlan:
     """按 framework 生成部署计划；显式 framework 参数优先于 fw.framework。"""
+    if fw.quant == "fp4":
+        raise ValueError("fp4 is for simulation only; deployment requires a checkpoint-specific FP4 format")
     f = (framework or fw.framework).lower()
     if f == "vllm":
         return _vllm(model_path, meta, fw, total_params=total_params)

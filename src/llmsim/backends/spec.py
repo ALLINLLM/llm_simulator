@@ -27,11 +27,16 @@ class GPUSpec:
     # 卡间互联带宽（NVLink/PCIe/HCCS 等），默认 900 GB/s（NVLink 级别）
     interconnect_bw_gbps: float = 900.0
     extra: dict = field(default_factory=dict)
+    tflops_fp4: float | None = None  # 稠密 MXFP4/NVFP4，不等同于 INT4
 
     def effective_tflops(self, dtype: str) -> float:
-        """按 dtype 取有效算力：bf16/fp16 用峰值，fp8/int8/int4 按倍数放大，未知 dtype 回退 bf16。"""
-        if dtype in ("bf16", "fp16"):
-            return self.tflops_bf16
+        """返回单卡稠密峰值。没有 FP4 配置时拒绝把 BF16 或 INT4 当作 FP4。"""
+        if dtype == "fp4":
+            if self.tflops_fp4 is None:
+                raise ValueError(f"{self.name} has no dense FP4 peak configured")
+            return self.tflops_fp4
+        if dtype == "fp16":
+            return self.tflops_fp16 or self.tflops_bf16
         if dtype == "fp8":
             return self.tflops_bf16 * self.tflops_fp8_mult
         if dtype in ("int8", "int4"):

@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..backends import CpuOverheadSpec
+from ..backends.spec import CpuOverheadSpec
 
 VALID_FRAMEWORKS = ("vllm", "sglang")
-VALID_QUANTS = ("bf16", "fp16", "fp8", "int8", "int4")
+VALID_QUANTS = ("bf16", "fp16", "fp8", "fp4", "int8", "int4")
 
 
 @dataclass

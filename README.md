@@ -143,7 +143,7 @@ https://gitdiagram.com/allinllm/llm_simulator
 | 需求 | 实现 | 说明 |
 | --- | --- | --- |
 | 1. 部署性能建模 + 并发/优化开关 + 部署命令 | `sim/`（compute/memory）+ `engine.py` + `deploy/` | TTFT/TPOT/吞吐/显存；chunked prefill、TP/PP、投机解码、前缀缓存、量化；含 MoE 稀疏架构激活参数估算；`gen-deploy` 生成启动命令 |
-| 2. GPU 后端预设 + CPU 调度开销 | `backends/` + `config/gpu_backends.yaml`、`config/cpu_scheduler.yaml` | 内置 910B/H20/H200/B200，支持 `--gpu-yaml` 自定义 |
+| 2. GPU 后端预设 + CPU 调度开销 | `backends/` + `config/gpu_backends.yaml`、`config/cpu_scheduler.yaml` | 内置 AMD Instinct、NVIDIA 和昇腾 910B，支持 `--gpu-yaml` 自定义 |
 | 3. model path + HF/ModelScope 只下 config.json | `model/resolver.py` | 本地目录 → HuggingFace → ModelScope 兜底，按源硬编码只取 config.json |
 | 4. wheel 打包 + CLI | `pyproject.toml` + `cli/main.py` | `python -m build` 产 wheel；`llmsim` console script |
 | 5-9. 图结构 + infershape + dump + 单卡核查 | `graph/`（ir/infershape/dump） | JSON IR / DOT dump（箭头沿数据流方向、逐层 tensor 命名、折叠展开）；`fits_single` / `cards_needed` 单卡核查 |
@@ -305,8 +305,28 @@ DeepSeek 等非标准架构使用内置 profile 的 MLA KV / 注意力公式。
 
 ## GPU 规格数值说明
 
-预设数值为公开规格近似，可在 `src/llmsim/config/gpu_backends.yaml` 或自定义
-YAML 中修改，并通过 `--gpu-yaml` 传入。910B 为昇腾，H20/H200/B200 为 NVIDIA。
+运行 `llmsim list-backends` 查看单卡稠密 BF16、FP8、FP4 峰值（TFLOPS）、
+显存带宽（GB/s）和容量（GB）。`-` 表示没有配置该精度的峰值。
+
+- AMD Instinct：`mi300x`、`mi355x`、`mi450x`、`mi455x`。
+- NVIDIA：`h20`、`h100`（SXM）、`h200`、`b200`、`b300`、`rubin`（NVL72 单卡）。
+- 昇腾：`910b`。
+
+```python
+from llmsim.backends import get_gpu
+from llmsim.config.gpu import calculate_peak_tflops, calculate_tensor_core_tflops
+
+print(get_gpu("mi455x").effective_tflops("fp4"))  # 40265.3184
+print(get_gpu("rubin").effective_tflops("fp8"))   # 17500.0
+print(calculate_peak_tflops(256, 4, 2.4, 16, 16, 128, issue_cycles=4))  # MI455X FP4
+print(calculate_tensor_core_tflops(132, 4, 1.83, mac_per_core_cycle=512))  # H100 BF16
+```
+
+`config/gpu_backends.yaml` 通过 `vendor` + `peak_profile` 引用 `config/gpu/amd.py`
+或 `config/gpu/nvidia.py` 的参数。没有可靠指令参数的型号按厂商规格估算。
+自定义 `--gpu-yaml` 的 `backends` 替换内置目录；同一条目中显式字段优先于计算配置。
+`framework.quant: fp4` 仅用于估算，不等同于 `int4`，也不自动选择部署框架的量化格式。
+没有配置 FP4 峰值的后端会报错。
 
 ## 模型下载策略
 

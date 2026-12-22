@@ -8,8 +8,46 @@ backends:
     mem_bw_gbps: 1600.0
     vram_per_card_gb: 64.0
     interconnect_bw_gbps: 392.0
+
+  # AMD Instinct。peak_profile 引用 config/gpu/amd.py 中的稠密计算配置。
+  mi300x:
+    name: "AMD MI300X"
+    vendor: amd
+    architecture: CDNA 3
+    peak_profile: mi300x
+    mem_bw_gbps: 5300.0
+    vram_per_card_gb: 192.0
+    interconnect_bw_gbps: 896.0
+  mi355x:
+    name: "AMD MI355X"
+    vendor: amd
+    architecture: CDNA 4
+    peak_profile: mi355x
+    mem_bw_gbps: 8000.0
+    vram_per_card_gb: 288.0
+    interconnect_bw_gbps: 1075.2  # 7 × 153.6 GB/s，双向，不含 PCIe
+  mi450x:
+    name: "AMD MI450X"
+    vendor: amd
+    architecture: CDNA 5
+    peak_profile: mi450_series
+    mem_bw_gbps: 23300.0
+    vram_per_card_gb: 288.0
+    interconnect_bw_gbps: 3600.0
+  mi455x:
+    name: "AMD MI455X"
+    vendor: amd
+    architecture: CDNA 5
+    peak_profile: mi450_series
+    mem_bw_gbps: 23300.0
+    vram_per_card_gb: 432.0
+    interconnect_bw_gbps: 3600.0
+
+  # NVIDIA。保留原有 H20/H200/B200 的标称值，其他型号引用 config/gpu/nvidia.py。
   h20:
     name: "NVIDIA H20"
+    vendor: nvidia
+    architecture: Hopper
     tflops_bf16: 148.0
     tflops_fp16: 148.0
     tflops_fp8_mult: 2.0
@@ -17,8 +55,18 @@ backends:
     mem_bw_gbps: 4000.0
     vram_per_card_gb: 96.0
     interconnect_bw_gbps: 900.0
+  h100:
+    name: "NVIDIA H100 SXM"
+    vendor: nvidia
+    architecture: Hopper
+    peak_profile: h100_sxm
+    mem_bw_gbps: 3350.0
+    vram_per_card_gb: 80.0
+    interconnect_bw_gbps: 900.0
   h200:
     name: "NVIDIA H200"
+    vendor: nvidia
+    architecture: Hopper
     tflops_bf16: 989.0
     tflops_fp16: 989.0
     tflops_fp8_mult: 2.0
@@ -26,8 +74,27 @@ backends:
     mem_bw_gbps: 4800.0
     vram_per_card_gb: 141.0
     interconnect_bw_gbps: 900.0
+  b300:
+    name: "NVIDIA B300"
+    vendor: nvidia
+    architecture: Blackwell Ultra
+    peak_profile: hgx_b300
+    mem_bw_gbps: 8000.0
+    vram_per_card_gb: 288.0
+    interconnect_bw_gbps: 1800.0
+  rubin:
+    name: "NVIDIA Rubin"
+    vendor: nvidia
+    architecture: Rubin
+    peak_profile: rubin_nvl72
+    mem_bw_gbps: 19200.0
+    vram_per_card_gb: 288.0
+    interconnect_bw_gbps: 3000.0
   b200:
     name: "NVIDIA B200"
+    vendor: nvidia
+    architecture: Blackwell
+    tflops_fp4: 9000.0
     tflops_bf16: 2250.0
     tflops_fp16: 2250.0
     tflops_fp8_mult: 2.0

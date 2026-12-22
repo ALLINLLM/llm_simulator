@@ -26,3 +26,4 @@ dtype_bytes:
   fp8: 1
   int8: 1
   int4: 0.5
+  fp4: 0.5

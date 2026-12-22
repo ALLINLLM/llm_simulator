@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 from .spec import CpuOverheadSpec, GPUSpec
+from ..config.gpu import resolve_peak_profile
 from ..util.io import load_yaml, load_yaml_merge, pkg_config_path
 
 # GPUSpec 已知字段；YAML 条目中其余键全部收进 extra 透传，不丢弃
-_KNOWN_FIELDS = {"tflops_bf16", "tflops_fp16", "tflops_fp8_mult", "tflops_int8_mult",
+_KNOWN_FIELDS = {"tflops_bf16", "tflops_fp16", "tflops_fp4", "tflops_fp8_mult", "tflops_int8_mult",
                  "mem_bw_gbps", "vram_per_card_gb", "interconnect_bw_gbps"}
 
 
@@ -32,9 +33,11 @@ def load_gpu_catalog(yaml_path=None) -> dict[str, GPUSpec]:
     for key, cfg in raw.items():
         if not isinstance(cfg, dict):
             continue
+        cfg = resolve_peak_profile(cfg)
         extra = {k: v for k, v in cfg.items() if k not in _KNOWN_FIELDS}
         out[key] = GPUSpec(
             name=cfg.get("name", key),
+            tflops_fp4=float(cfg["tflops_fp4"]) if cfg.get("tflops_fp4") is not None else None,
             tflops_bf16=float(cfg.get("tflops_bf16", 0.0)),
             tflops_fp16=float(cfg.get("tflops_fp16", 0.0)),
             tflops_fp8_mult=float(cfg.get("tflops_fp8_mult", 2.0)),

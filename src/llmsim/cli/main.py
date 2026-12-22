@@ -26,14 +26,14 @@ def _cmd_list_backends(args) -> int:
     """列出内置/自定义 GPU 后端规格表（TFLOPS / 带宽 / 单卡显存）。"""
     print("known GPU backends:")
     catalog = load_gpu_catalog(getattr(args, "gpu_yaml", None))
-    print(f"  {'name':<8} {'Product':<14} "
-        f"{'TFLOPS':>12}  {'BandWidth(GB/s)':>5} "
-        f"{'HBM(GB)':>5}")
-    for name in sorted(catalog):
-        spec = catalog[name]
-        print(f"  {name:<8} {spec.name:<14} "
-              f"{spec.tflops_bf16:>7.0f} TFLOPS  {spec.mem_bw_gbps:>5.0f} GB/s  "
-              f"{spec.vram_per_card_gb:>5.1f} GB")
+    print("  Dense TFLOPS per GPU (- = not configured)")
+    print(f"  {'name':<8} {'Product':<16} {'Architecture':<16} "
+          f"{'BF16':>8} {'FP8':>8} {'FP4':>8} {'GB/s':>8} {'HBM(GB)':>8}")
+    for name, spec in sorted(catalog.items()):
+        fp4 = '-' if spec.tflops_fp4 is None else f'{spec.tflops_fp4:.1f}'
+        print(f"  {name:<8} {spec.name:<16} {spec.extra.get('architecture', '-')!s:<16} "
+              f"{spec.tflops_bf16:>8.1f} {spec.effective_tflops('fp8'):>8.1f} "
+              f"{fp4:>8} {spec.mem_bw_gbps:>8.0f} {spec.vram_per_card_gb:>8.1f}")
     return 0
 
 def _cmd_infershape(args) -> int:
