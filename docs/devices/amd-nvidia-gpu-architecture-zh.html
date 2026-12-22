@@ -1,284 +1,1280 @@
 <!doctype html>
 <html lang="zh-CN">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AMD 与 NVIDIA 数据中心 GPU 架构对比｜CDNA 5 与 Rubin</title>
-<style>
-:root{color-scheme:light;--paper:#fff;--bg:#f2f5f6;--ink:#162c39;--muted:#506675;--line:#d5e0e5;--link:#00695f;--soft:#eaf6f3;--head:#102c3c;--glow:#95e6d5;--tint:#f5f8fa;--mono:ui-monospace,Consolas,monospace}
-@media(prefers-color-scheme:dark){:root{color-scheme:dark;--paper:#182831;--bg:#101c24;--ink:#edf4f7;--muted:#b0c4cf;--line:#38505d;--link:#89e3cf;--soft:#173b3c;--head:#0a202c;--tint:#1e333f}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.8 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}a{color:var(--link);text-underline-offset:4px}a:hover{text-decoration-thickness:2px}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid currentColor;outline-offset:3px}header{background:var(--head);color:white}header>div,main,nav>div,footer{width:min(1080px,93%);margin:auto}header>div{padding:42px 4% 48px}.meta,.label{font:600 13px/1.6 var(--mono);letter-spacing:.08em}.meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;align-items:center;color:var(--glow)}button{cursor:pointer;border:1px solid currentColor;border-radius:6px;background:none;color:inherit;padding:6px 13px;font:inherit}h1{font-size:clamp(28px,4.4vw,49px);line-height:1.3;margin:30px 0 12px;letter-spacing:-.025em}header p{color:#d0e2eb;font-size:17px;margin:0}.hero-sub{color:var(--glow);font-weight:600;margin-bottom:14px;font-size:clamp(18px,2.5vw,26px)}nav{background:var(--paper);border-bottom:1px solid var(--line)}nav>div{display:flex;flex-wrap:wrap;padding:13px 3%;gap:6px 24px}nav a{font-size:14px;font-weight:600;text-decoration:none}section{margin:22px 0;background:var(--paper);padding:clamp(20px,4.5vw,50px);border:1px solid var(--line);border-radius:12px;scroll-margin-top:10px}.label{color:var(--link)}h2{font-size:clamp(23px,3.1vw,31px);line-height:1.4;margin:5px 0 20px;letter-spacing:-.02em}h3{font-size:19px;line-height:1.5;margin:27px 0 7px}p{margin:8px 0 14px}p:last-child{margin-bottom:0}.intro{font-size:18px}.small,caption,footer{color:var(--muted);font-size:14px}sup{font:600 12px var(--mono);vertical-align:super;margin-left:3px}sup a{text-decoration:none}strong{font-weight:700}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:16px 0}.pair>div{background:var(--tint);border-top:3px solid var(--link);padding:16px 20px;border-radius:2px 2px 8px 8px}.pair h3{margin-top:0}aside,.lab{background:var(--soft);padding:16px 22px;margin:18px 0 0;border-left:4px solid var(--link);border-radius:0 8px 8px 0}aside h3,.lab h3{margin-top:0}table{width:100%;border-collapse:collapse;text-align:left;table-layout:fixed;font-size:15px;line-height:1.6;margin:16px 0}caption{text-align:left;padding-bottom:8px}th,td{vertical-align:top;border-bottom:1px solid var(--line);padding:11px 14px}thead th{background:var(--tint);border-top:1px solid var(--line)}th:first-child{width:24%}tbody th{font-weight:600}tbody tr:hover{background:var(--tint)}code{font-family:var(--mono);font-size:.94em}.steps{padding:0 0 0 1.55em}.steps li{margin:10px 0;padding-left:4px}.steps li::marker{font-weight:bold;color:var(--link)}.fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0}.fields label{font-size:14px;font-weight:600}input,select{width:100%;border:1px solid var(--muted);background:var(--paper);color:var(--ink);border-radius:5px;padding:7px 9px;height:42px;font:inherit;margin-top:3px}output{display:block;background:var(--paper);border-radius:6px;padding:12px 16px;margin:8px 0;font-weight:600}.refs{padding-left:1.7em;font-size:15px}.refs li{margin:9px 0;padding-left:5px}.refs li:target{background:var(--soft);outline:4px solid var(--soft)}.refs li::marker{font-family:var(--mono);color:var(--muted)}footer{padding:0 0 28px;display:flex;justify-content:space-between;gap:10px}
-@media(max-width:720px){body{font-size:15px}section{padding:20px 16px;margin:14px 0}header>div{padding:25px 2% 28px}header p,.intro{font-size:16px}.pair{grid-template-columns:1fr;gap:10px}th,td{font-size:13px;padding:9px 5px}th:first-child{width:25%}.fields{grid-template-columns:repeat(2,minmax(0,1fr))}.lab,aside{padding:14px}nav>div{gap:5px 16px}.refs{font-size:14px}h3{font-size:17px}}
-@page{size:A4;margin:16mm 15mm}
-@media print{:root{color-scheme:light;--paper:#fff;--bg:#fff;--ink:#111;--muted:#394751;--link:#124942;--line:#aebbc0;--soft:#fff;--tint:#fff}body{font-size:10pt;line-height:1.55}nav,button,footer{display:none}header,header p,.meta,.hero-sub{background:white;color:#172f3b}header>div,main{width:100%;padding:0}header{border-bottom:2px solid;padding-bottom:10px}h1{font-size:22pt;margin:12px 0 5px}.hero-sub{font-size:14pt;margin:0}section{padding:0;border:0;margin:15px 0}section+section{break-before:page}h2{font-size:17pt;margin:2px 0 10px}h3{margin:15px 0 4px;font-size:12pt}h2,h3,caption{break-after:avoid}p{margin:5px 0 9px}table,.small,caption,.refs,.fields label{font-size:9pt}th,td{padding:6px 8px}tr,aside,.pair,.lab,.refs li{break-inside:avoid}.pair>div,aside,.lab{padding:10px 12px}.pair{gap:12px}.intro,header p{font-size:11pt}a{text-decoration:none}.refs a:after{content:'  ' attr(href);display:block;font:8pt/1.4 var(--mono);color:var(--muted)}.refs li{margin:6px 0}.fields{gap:6px;margin:6px 0}input,select{height:25px;padding:2px 5px;appearance:none}output{padding:6px 0}.steps li{margin:5px 0}}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AMD 与 NVIDIA 数据中心 GPU 架构对比｜CDNA 5 与 Rubin</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #fff;
+      --bg: #f2f5f6;
+      --ink: #162c39;
+      --muted: #506675;
+      --line: #d5e0e5;
+      --link: #00695f;
+      --soft: #eaf6f3;
+      --head: #102c3c;
+      --glow: #95e6d5;
+      --tint: #f5f8fa;
+      --mono: ui-monospace, Consolas, monospace
+    }
+
+    @media(prefers-color-scheme:dark) {
+      :root {
+        color-scheme: dark;
+        --paper: #182831;
+        --bg: #101c24;
+        --ink: #edf4f7;
+        --muted: #b0c4cf;
+        --line: #38505d;
+        --link: #89e3cf;
+        --soft: #173b3c;
+        --head: #0a202c;
+        --tint: #1e333f
+      }
+    }
+
+    * {
+      box-sizing: border-box
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 16px/1.8 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere
+    }
+
+    a {
+      color: var(--link);
+      text-underline-offset: 4px
+    }
+
+    a:hover {
+      text-decoration-thickness: 2px
+    }
+
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 3px solid currentColor;
+      outline-offset: 3px
+    }
+
+    header {
+      background: var(--head);
+      color: white
+    }
+
+    header>div,
+    main,
+    nav>div,
+    footer {
+      width: min(1080px, 93%);
+      margin: auto
+    }
+
+    header>div {
+      padding: 42px 4% 48px
+    }
+
+    .meta,
+    .label {
+      font: 600 13px/1.6 var(--mono);
+      letter-spacing: .08em
+    }
+
+    .meta {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      color: var(--glow)
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid currentColor;
+      border-radius: 6px;
+      background: none;
+      color: inherit;
+      padding: 6px 13px;
+      font: inherit
+    }
+
+    h1 {
+      font-size: clamp(28px, 4.4vw, 49px);
+      line-height: 1.3;
+      margin: 30px 0 12px;
+      letter-spacing: -.025em
+    }
+
+    header p {
+      color: #d0e2eb;
+      font-size: 17px;
+      margin: 0
+    }
+
+    .hero-sub {
+      color: var(--glow);
+      font-weight: 600;
+      margin-bottom: 14px;
+      font-size: clamp(18px, 2.5vw, 26px)
+    }
+
+    nav {
+      background: var(--paper);
+      border-bottom: 1px solid var(--line)
+    }
+
+    nav>div {
+      display: flex;
+      flex-wrap: wrap;
+      padding: 13px 3%;
+      gap: 6px 24px
+    }
+
+    nav a {
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none
+    }
+
+    section {
+      margin: 22px 0;
+      background: var(--paper);
+      padding: clamp(20px, 4.5vw, 50px);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      scroll-margin-top: 10px
+    }
+
+    .label {
+      color: var(--link)
+    }
+
+    h2 {
+      font-size: clamp(23px, 3.1vw, 31px);
+      line-height: 1.4;
+      margin: 5px 0 20px;
+      letter-spacing: -.02em
+    }
+
+    h3 {
+      font-size: 19px;
+      line-height: 1.5;
+      margin: 27px 0 7px
+    }
+
+    p {
+      margin: 8px 0 14px
+    }
+
+    p:last-child {
+      margin-bottom: 0
+    }
+
+    .intro {
+      font-size: 18px
+    }
+
+    .small,
+    caption,
+    footer {
+      color: var(--muted);
+      font-size: 14px
+    }
+
+    sup {
+      font: 600 12px var(--mono);
+      vertical-align: super;
+      margin-left: 3px
+    }
+
+    sup a {
+      text-decoration: none
+    }
+
+    strong {
+      font-weight: 700
+    }
+
+    .pair {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+      margin: 16px 0
+    }
+
+    .pair>div {
+      background: var(--tint);
+      border-top: 3px solid var(--link);
+      padding: 16px 20px;
+      border-radius: 2px 2px 8px 8px
+    }
+
+    .pair h3 {
+      margin-top: 0
+    }
+
+    aside,
+    .lab {
+      background: var(--soft);
+      padding: 16px 22px;
+      margin: 18px 0 0;
+      border-left: 4px solid var(--link);
+      border-radius: 0 8px 8px 0
+    }
+
+    aside h3,
+    .lab h3 {
+      margin-top: 0
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: left;
+      table-layout: fixed;
+      font-size: 15px;
+      line-height: 1.6;
+      margin: 16px 0
+    }
+
+    caption {
+      text-align: left;
+      padding-bottom: 8px
+    }
+
+    th,
+    td {
+      vertical-align: top;
+      border-bottom: 1px solid var(--line);
+      padding: 11px 14px
+    }
+
+    thead th {
+      background: var(--tint);
+      border-top: 1px solid var(--line)
+    }
+
+    th:first-child {
+      width: 24%
+    }
+
+    tbody th {
+      font-weight: 600
+    }
+
+    tbody tr:hover {
+      background: var(--tint)
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: .94em
+    }
+
+    .steps {
+      padding: 0 0 0 1.55em
+    }
+
+    .steps li {
+      margin: 10px 0;
+      padding-left: 4px
+    }
+
+    .steps li::marker {
+      font-weight: bold;
+      color: var(--link)
+    }
+
+    .fields {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin: 16px 0
+    }
+
+    .fields label {
+      font-size: 14px;
+      font-weight: 600
+    }
+
+    input,
+    select {
+      width: 100%;
+      border: 1px solid var(--muted);
+      background: var(--paper);
+      color: var(--ink);
+      border-radius: 5px;
+      padding: 7px 9px;
+      height: 42px;
+      font: inherit;
+      margin-top: 3px
+    }
+
+    output {
+      display: block;
+      background: var(--paper);
+      border-radius: 6px;
+      padding: 12px 16px;
+      margin: 8px 0;
+      font-weight: 600
+    }
+
+    .refs {
+      padding-left: 1.7em;
+      font-size: 15px
+    }
+
+    .refs li {
+      margin: 9px 0;
+      padding-left: 5px
+    }
+
+    .refs li:target {
+      background: var(--soft);
+      outline: 4px solid var(--soft)
+    }
+
+    .refs li::marker {
+      font-family: var(--mono);
+      color: var(--muted)
+    }
+
+    footer {
+      padding: 0 0 28px;
+      display: flex;
+      justify-content: space-between;
+      gap: 10px
+    }
+
+    @media(max-width:720px) {
+      body {
+        font-size: 15px
+      }
+
+      section {
+        padding: 20px 16px;
+        margin: 14px 0
+      }
+
+      header>div {
+        padding: 25px 2% 28px
+      }
+
+      header p,
+      .intro {
+        font-size: 16px
+      }
+
+      .pair {
+        grid-template-columns: 1fr;
+        gap: 10px
+      }
+
+      th,
+      td {
+        font-size: 13px;
+        padding: 9px 5px
+      }
+
+      th:first-child {
+        width: 25%
+      }
+
+      .fields {
+        grid-template-columns: repeat(2, minmax(0, 1fr))
+      }
+
+      .lab,
+      aside {
+        padding: 14px
+      }
+
+      nav>div {
+        gap: 5px 16px
+      }
+
+      .refs {
+        font-size: 14px
+      }
+
+      h3 {
+        font-size: 17px
+      }
+    }
+
+    @page {
+      size: A4;
+      margin: 16mm 15mm
+    }
+
+    @media print {
+      :root {
+        color-scheme: light;
+        --paper: #fff;
+        --bg: #fff;
+        --ink: #111;
+        --muted: #394751;
+        --link: #124942;
+        --line: #aebbc0;
+        --soft: #fff;
+        --tint: #fff
+      }
+
+      body {
+        font-size: 10pt;
+        line-height: 1.55
+      }
+
+      nav,
+      button,
+      footer {
+        display: none
+      }
+
+      header,
+      header p,
+      .meta,
+      .hero-sub {
+        background: white;
+        color: #172f3b
+      }
+
+      header>div,
+      main {
+        width: 100%;
+        padding: 0
+      }
+
+      header {
+        border-bottom: 2px solid;
+        padding-bottom: 10px
+      }
+
+      h1 {
+        font-size: 22pt;
+        margin: 12px 0 5px
+      }
+
+      .hero-sub {
+        font-size: 14pt;
+        margin: 0
+      }
+
+      section {
+        padding: 0;
+        border: 0;
+        margin: 15px 0
+      }
+
+      section+section {
+        break-before: page
+      }
+
+      h2 {
+        font-size: 17pt;
+        margin: 2px 0 10px
+      }
+
+      h3 {
+        margin: 15px 0 4px;
+        font-size: 12pt
+      }
+
+      h2,
+      h3,
+      caption {
+        break-after: avoid
+      }
+
+      p {
+        margin: 5px 0 9px
+      }
+
+      table,
+      .small,
+      caption,
+      .refs,
+      .fields label {
+        font-size: 9pt
+      }
+
+      th,
+      td {
+        padding: 6px 8px
+      }
+
+      tr,
+      aside,
+      .pair,
+      .lab,
+      .refs li {
+        break-inside: avoid
+      }
+
+      .pair>div,
+      aside,
+      .lab {
+        padding: 10px 12px
+      }
+
+      .pair {
+        gap: 12px
+      }
+
+      .intro,
+      header p {
+        font-size: 11pt
+      }
+
+      a {
+        text-decoration: none
+      }
+
+      .refs a:after {
+        content: '  ' attr(href);
+        display: block;
+        font: 8pt/1.4 var(--mono);
+        color: var(--muted)
+      }
+
+      .refs li {
+        margin: 6px 0
+      }
+
+      .fields {
+        gap: 6px;
+        margin: 6px 0
+      }
+
+      input,
+      select {
+        height: 25px;
+        padding: 2px 5px;
+        appearance: none
+      }
+
+      output {
+        padding: 6px 0
+      }
+
+      .steps li {
+        margin: 5px 0
+      }
+    }
+  </style>
 </head>
+
 <body id="top">
-<header><div>
-<div class="meta"><span>架构研究笔记　/　2026.12.21</span><button id="print" type="button" hidden>打印 / 保存 PDF</button></div>
-<h1>AMD 与 NVIDIA 数据中心 GPU 架构对比</h1>
-<p class="hero-sub">AMD Instinct MI455X（CDNA 5）与 NVIDIA Rubin</p>
-<p>面向 AI 训练、推理与科学计算。从一个线程组如何做矩阵乘法，看到 72 块 GPU 如何交换数据。</p>
-</div></header>
-<nav aria-label="目录"><div><a href="#compare">01 单卡规格</a><a href="#peaks">01a 峰值计算</a><a href="#compute">02 执行架构</a><a href="#wmma">02a WMMA 映射</a><a href="#gemm-tile">02b 分块算例</a><a href="#memory">03 显存估算</a><a href="#rack">04 机架互联</a><a href="#choice">05 选型与实测</a><a href="#sources">06 资料索引</a></div></nav>
-<main>
-<section id="compare">
-<div class="label">01　/　单 GPU 对比</div>
-<h2>先看容量、计算精度和部署平台</h2>
-<p class="intro">在本文选取的两种机架配置中，MI455X 每卡有 <strong>432 GB</strong> 显存，比 Rubin 多 <strong>144 GB</strong>。对大模型推理，关键是这部分空间能否让权重和 KV 缓存同时留在一张卡上。对科学计算，结论可能反过来：标准 Rubin 的原生 FP64 向量峰值更高。</p>
-<table>
-<caption>厂商公布的单 GPU 理论规格，不是应用实测。AMD 以 Helios 为背景，NVIDIA 采用 Vera Rubin NVL72 产品表的单 GPU 列。<sup><a href="#s1">[1]</a><a href="#s2">[2]</a><a href="#s3">[3]</a><a href="#s4">[4]</a><a href="#s5">[5]</a></sup></caption>
-<thead><tr><th scope="col">项目</th><th scope="col">AMD Instinct MI455X</th><th scope="col">NVIDIA Rubin GPU</th></tr></thead>
-<tbody>
-<tr><th scope="row">计算芯片</th><td>8 个计算芯粒（XCD），堆叠在 2 个 I/O 裸片上</td><td>2 个计算裸片，以封装内 NV-HBI 互联</td></tr>
-<tr><th scope="row">计算组织</th><td>256 个工作组处理器（WGP）</td><td>224 个流式多处理器（SM），896 个 Tensor Core</td></tr>
-<tr><th scope="row">线程执行组</th><td>Wave32，每组 32 线程</td><td>Warp，每组 32 线程</td></tr>
-<tr><th scope="row">HBM4 容量</th><td>12 × 36 GB = 432 GB</td><td>8 × 36 GB = 288 GB</td></tr>
-<tr><th scope="row"><a href="#bandwidth">峰值显存带宽</a></th><td><strong>23.3 TB/s</strong></td><td><strong>19.2 TB/s</strong>（NVL72）</td></tr>
-<tr><th scope="row">FP32 向量峰值</th><td>315 TFLOPS</td><td>130 TFLOPS</td></tr>
-<tr><th scope="row">BF16 / FP16 矩阵</th><td>5 PFLOPS（稠密）</td><td>4 PFLOPS（稠密）</td></tr>
-<tr><th scope="row">FP8 矩阵</th><td>20.1 PFLOPS（OCP FP8）</td><td>17.5 PFLOPS（稠密训练）</td></tr>
-<tr><th scope="row">4 位矩阵</th><td>40.3 PFLOPS（稠密 MXFP4）</td><td>35 PFLOPS（稠密 NVFP4 训练）；50 PFLOPS（稀疏 NVFP4 推理）</td></tr>
-<tr><th scope="row">FP64 向量</th><td>5 TFLOPS</td><td>33 TFLOPS</td></tr>
-<tr><th scope="row">机架内互联 / 卡</th><td>UALoE，最高 3.6 TB/s</td><td>NVLink 6，3 TB/s</td></tr>
-</tbody></table>
-<p class="small">1 PFLOPS = 1,000 TFLOPS。HBM 带宽表示访问本卡显存的速率，机架内互联带宽表示 GPU 之间的数据交换速率。两者不能相加。WGP 和 SM 的内部资源不同，数量不能直接换算成性能。</p>
-<aside><strong>为什么其他资料写的是 22 TB/s？</strong> NVIDIA 的 Rubin 架构文章列出最高 22 TB/s HBM 带宽、3.6 TB/s NVLink 带宽；NVL72 产品表则列出 19.2 和 3 TB/s。本文区分两个来源，不推测差异成因。做采购或建模时请按目标系统的规格书取值。<sup><a href="#s2">[2]</a><a href="#s3">[3]</a></sup></aside>
-<p><strong>同代型号也要区分。</strong> AMD 另有 288 GB 的 MI450X，厂商称其核心算力、显存带宽及互联能力与 MI455X 相同。因此“显存多 50%”只适用于表中这一对型号，不是两家所有产品的差异。<sup><a href="#s6">[6]</a></sup></p>
-</section>
-<section id="peaks">
-<div class="label">01a　/　单卡峰值计算</div>
-<h2>峰值算力和显存带宽怎么算？</h2>
-<p>算力回答“每秒最多做多少次运算”，带宽回答“每秒最多搬多少字节”。以下均按十进制计算：1 TFLOPS = 10¹² FLOP/s，1 PFLOPS = 10¹⁵ FLOP/s，1 TB/s = 10¹² 字节/秒。</p>
-<h3>1　计算单元 × 每周期吞吐量 × 频率</h3>
-<aside><strong>峰值算力 P（PFLOPS）= N × F × 2 × f（GHz）÷ 10⁶</strong><br>N 是启用的计算单元数，F 是每个单元每周期在指定精度下完成的标量等效乘加次数，f 是对应的核心频率。一次乘加 a × b + c 计 2 FLOP。如果资料已给出 FLOP/周期，就不要再乘 2。</aside>
-<p><strong>AMD MI455X｜从 WGP 复算。</strong> 以稠密 MXFP4 为例，按<a href="#wmma">每个 WGP 每周期 32,768 次乘加</a>、峰值频率 2.4 GHz 计算：<br><strong>256 × 32,768 × 2 × 2.4 ÷ 10⁶ ≈ 40.27 PFLOPS</strong>，取一位小数为 40.3。这里的吞吐量已包含 WGP 内部所有执行单元，不能再乘 4 个 SIMD 或 32 个线程。AMD 的开发者文章也用标称峰值折算这一吞吐量，因此这是口径核对，不是独立实测。<sup><a href="#s5">[5]</a></sup></p>
-<p><strong>NVIDIA Rubin｜从 NVL72 规格交叉核对。</strong> 产品表没有同时列出各精度的每周期乘加次数和对应频率，不用假设时钟。按 72 块同型号 GPU 的理论算力之和，单卡峰值 = 整架峰值 ÷ 72。例如稠密 NVFP4 为 <strong>2,520 ÷ 72 = 35 PFLOPS</strong>；稀疏推理的 3,600 ÷ 72 = 50 PFLOPS 不能代替稠密值。<sup><a href="#s2">[2]</a></sup></p>
-<h3 id="bandwidth">2　HBM 堆栈数 × 单栈位宽 × 每引脚数据率</h3>
-<aside><strong>峰值显存带宽 B（TB/s）= S × W × R ÷ 8 ÷ 1,000</strong><br>S 是并行工作的 HBM 堆栈数，W 是每栈数据位宽（bit），R 是每个数据引脚的有效传输速率（Gb/s）。除以 8 将 bit 转为字节，再除以 1,000 将 GB/s 转为 TB/s。若 R 已是有效数据率，不再乘 2。</aside>
-<table>
-<caption>按每栈 2,048 bit 的 HBM4 接口折算。等效速率 R = B × 8,000 ÷ (S × W)，由产品带宽反推，并非厂商公布的实际工作频率。<sup><a href="#s1">[1]</a><a href="#s2">[2]</a><a href="#s4">[4]</a><a href="#s15">[15]</a></sup></caption>
-<thead><tr><th scope="col">计算项</th><th scope="col">MI455X</th><th scope="col">Rubin（NVL72）</th></tr></thead>
-<tbody>
-<tr><th scope="row">总数据位宽</th><td>12 × 2,048 = 24,576 bit</td><td>8 × 2,048 = 16,384 bit</td></tr>
-<tr><th scope="row">等效每引脚速率</th><td>23.3 × 8,000 ÷ 24,576 ≈ 7.585 Gb/s</td><td>19.2 × 8,000 ÷ 16,384 = 9.375 Gb/s</td></tr>
-<tr><th scope="row">代入带宽公式</th><td>24,576 × 7.585 ÷ 8,000<br>≈ <strong>23.3 TB/s</strong></td><td>16,384 × 9.375 ÷ 8,000<br>= <strong>19.2 TB/s</strong></td></tr>
-</tbody></table>
-<h3>3　用峰值判断算子更受算力还是带宽限制</h3>
-<p>算术强度 I = 运算量 ÷ 实际访问 HBM 的字节数（含读写）。简化的 Roofline 模型给出<strong>性能上限 = min(P, B × I)</strong>，其中 P 用 FLOP/s、B 用字节/秒。两项相等时的分界点为 <strong>I* = 1,000 × P（PFLOPS）÷ B（TB/s）</strong>。</p>
-<table>
-<caption>用产品表中对应精度的稠密峰值计算，单位为 FLOP/字节。低于分界点时，显存带宽给出的上限更低。</caption>
-<thead><tr><th scope="col">矩阵精度</th><th scope="col">MI455X</th><th scope="col">Rubin（NVL72）</th></tr></thead>
-<tbody>
-<tr><th scope="row">BF16 / FP16</th><td>5,000 ÷ 23.3 ≈ 214.6</td><td>4,000 ÷ 19.2 ≈ 208.3</td></tr>
-<tr><th scope="row">FP8</th><td>20,100 ÷ 23.3 ≈ 862.7</td><td>17,500 ÷ 19.2 ≈ 911.5</td></tr>
-<tr><th scope="row">MXFP4 / NVFP4</th><td>40,300 ÷ 23.3 ≈ 1,729.6</td><td>35,000 ÷ 19.2 ≈ 1,822.9</td></tr>
-</tbody></table>
-<p><strong>算例：</strong>一个 BF16 算子每访问 1 字节 HBM 做 100 FLOP，低于两卡分界点。此时 MI455X 的理论上限是 23.3 × 100 = 2,330 TFLOPS，Rubin 为 19.2 × 100 = 1,920 TFLOPS。实际性能还受缓存、调度、同步和访存效率影响。</p>
-</section>
-<section id="compute">
-<div class="label">02　/　执行与数据搬运</div>
-<h2>都是 32 线程一组，矩阵乘法为何仍需分别优化？</h2>
-<p>以通用矩阵乘法（GEMM）<strong>C = A × B</strong> 为例。一个线程块只负责输出矩阵的一小块，称为分块（tile）。它沿着两个输入共享的维度 K 反复读取 A、B 子块并累加。性能取决于每轮能算多少、同一份数据能复用几次，以及下一轮数据能否及时到达。</p>
-<div class="pair">
-<div><h3>AMD｜WGP 与 Wave32</h3><p>每个 XCD 含 32 个 WGP，每个 WGP 有 4 个 SIMD32 向量执行单元。工作组内的多个 Wave 共享本地数据存储（LDS）。CDNA 5 每个 WGP 最多可分配 320 KiB LDS。</p><p>以 AMD 的 FP4 内核为例，张量数据搬运器（TDM）异步将数据送入 LDS，Wave 再用 WMMA 指令执行矩阵乘加。分块布局不当会造成 LDS 存储体或分区冲突。<sup><a href="#s4">[4]</a><a href="#s5">[5]</a></sup></p></div>
-<div><h3>NVIDIA｜SM 与 Warp</h3><p>CUDA 的一个线程块在一个 SM 内执行，块内 Warp 可通过共享内存交换数据。Tensor Core 负责矩阵乘加。张量内存加速器（TMA）负责搬运数据，和保存矩阵中间值的 Tensor Memory 不是同一部件。</p><p>Rubin 扩大了 Tensor Core 每周期处理的 K 维数据量。NVIDIA 的示例中，Blackwell 需要 4 轮的工作缩至 2 轮，减少了循环开销；这不表示整个应用快一倍。<sup><a href="#s3">[3]</a><a href="#s7">[7]</a></sup></p></div>
-</div>
-<h3>同一块权重，怎样少搬几次？</h3>
-<p><strong>AMD 的例子：相邻工作组共用一份输入。</strong> 假设四个工作组计算同一行的四个输出块，它们需要相同的 A 子块、不同的 B 子块。开发者可以把工作组排成簇，显式使用 L2 多播，把一份 A 子块分发给多个 WGP。省下的是重复请求，不是把全部显存流量降到四分之一。<sup><a href="#s5">[5]</a></sup></p>
-<p><strong>NVIDIA 的例子：切换专家时少改元数据。</strong> 混合专家模型（MoE）的权重可能布局相同、地址不同。Rubin 的 TMA 可以复用一个描述符，在指令中直接覆盖地址和步长，减少修改内存中描述符的工作。它不消除读取新专家权重的开销。<sup><a href="#s3">[3]</a></sup></p>
-<h3>4 位数据：压缩格式不同，解码位置也不同</h3>
-<p>MXFP4 和 NVFP4 都用低位宽数值配合分块缩放，但缩放规则与数据布局不同。迁移量化模型需要核对权重格式、缩放因子和算子支持，不能只改精度名称。除常规 FP4 外，两家还提供查表路径：</p>
-<ul class="steps"><li><strong>CDNA 5：</strong>4 位查表指令在向量算术单元（VALU）上运行，可在矩阵乘法前将压缩值转换成 MXFP4、MXFP6 或 MXFP8。<sup><a href="#s8">[8]</a></sup></li><li><strong>Rubin：</strong>矩阵 B 可用 3 位索引表示权重，Tensor Core 在计算中直接查表。它与产品表的 NVFP4 峰值不是同一个指标。<sup><a href="#s3">[3]</a></sup></li></ul>
-<aside><strong>迁移旧内核时：</strong>上一代 AMD MI355X（CDNA 4）用 Wave64；CDNA 5 改为 Wave32。优先检查写死的 64 线程归约、掩码、跨线程交换和 LDS 布局。NVIDIA 从 Blackwell Ultra 到 Rubin 仍要重新选择 K 维分块和流水线深度。线程组宽度相同，并不代表两套指令或同步语义相同。<sup><a href="#s9">[9]</a><a href="#s10">[10]</a></sup></aside>
-</section>
-<section id="wmma">
-<div class="label">02a　/　AMD CDNA 5 · 指令与硬件</div>
-<h2>一条 WMMA 指令由谁执行？</h2>
-<p class="intro"><strong>Wave32 是协同工作的 32 个线程，SIMD32 是执行这些线程指令的硬件，WGP 包含 4 个 SIMD32。</strong>一条 WMMA 描述整个 Wave 共同完成的矩阵乘加，不是每个线程各做一遍。</p>
-<table>
-<caption>以 MI455X 为例。左侧是软件如何分工，右侧是硬件如何执行。<sup><a href="#s4">[4]</a><a href="#s5">[5]</a></sup></caption>
-<thead><tr><th scope="col">层级</th><th scope="col">软件分工</th><th scope="col">硬件对应关系</th></tr></thead>
-<tbody>
-<tr><th scope="row">网格 Grid</th><td>把输出矩阵划成多个工作组负责的块。</td><td>8 个 XCD，每个有 2 个着色器引擎（SE），每个 SE 有 16 个 WGP，共 256 个 WGP。</td></tr>
-<tr><th scope="row">工作组 Workgroup</th><td>组内多个 Wave 共享输入分块，通过 LDS 交换数据。</td><td>同组 Wave 调度到同一个 WGP。一个 WGP 可驻留多少组取决于寄存器、LDS 等资源。</td></tr>
-<tr><th scope="row">执行组 Wave32</th><td>32 个线程共同发出一条 Wave 级矩阵乘加指令（WMMA）。</td><td>按一个 SIMD32 的发射吞吐量计数。一个 SIMD 可调度多个驻留 Wave。</td></tr>
-<tr><th scope="row">线程 Thread</th><td>每个线程持有操作数片段和部分累加结果。</td><td>线程对应 SIMD 中的一个通道（Lane）。32 个 Lane 的贡献已包含在整条指令的计算量中。</td></tr>
-</tbody></table>
-<h3>16 × 16 × 128 里的三个数，不是线程数</h3>
-<p>对 <strong>D = A × B + C</strong>，M 和 N 决定输出块的行数和列数，K 是每个点积的长度。指令读入 A（16 × 128）和 B（128 × 16），更新 16 × 16 = 256 个累加值，每个值需要 128 次乘加。因此一条指令做 <strong>256 × 128 = 32,768 次标量等效乘加（MAC）</strong>。</p>
-<p>以双 FP4 输入、FP32 累加为例，A、B 各含 2,048 个 FP4 元素。按 32 个 Lane 均摊，每个 Lane 分到 A、B 各 64 个元素（各 32 字节）和 8 个 FP32 累加值（32 字节）。这是逻辑数据量，不含缩放因子、临时寄存器或填充，也不指定每个 Lane 持有的矩阵坐标。</p>
-<h3>从一条指令换算到一个 WGP</h3>
-<aside><strong>每 WGP 每周期 MAC = M × N × K ÷ 发射间隔 × 4</strong><br>先除以每个 SIMD 连续发射同类指令的间隔，再乘 WGP 内的 4 个 SIMD。发射间隔描述稳态吞吐量，不代表结果经过相同周期就能供下一条依赖指令使用。</aside>
-<table>
-<caption>稠密矩阵运算。AMD 在开发者文章中根据公开峰值折算发射间隔，以下是模型推导，不是指令延迟实测。<sup><a href="#s5">[5]</a></sup></caption>
-<thead><tr><th scope="col">计算项</th><th scope="col">FP8 等混合格式<br>非双 FP4</th><th scope="col">双 FP4<br>16 行</th><th scope="col">双 FP4<br>32 行</th></tr></thead>
-<tbody>
-<tr><th scope="row">M × N × K</th><td>16 × 16 × 128</td><td>16 × 16 × 128</td><td>32 × 16 × 128</td></tr>
-<tr><th scope="row">MAC / 指令</th><td>32,768</td><td>32,768</td><td>65,536</td></tr>
-<tr><th scope="row">发射间隔</th><td>8 周期</td><td>4 周期</td><td>8 周期</td></tr>
-<tr><th scope="row">MAC / SIMD / 周期</th><td>4,096</td><td>8,192</td><td>8,192</td></tr>
-<tr><th scope="row">MAC / WGP / 周期</th><td><strong>16,384</strong></td><td><strong>32,768</strong></td><td><strong>32,768</strong></td></tr>
-<tr><th scope="row">单卡峰值（PFLOPS）</th><td>20.13</td><td>40.27</td><td>40.27</td></tr>
-</tbody></table>
-<p><strong>为什么两个数字恰好都是 32,768？</strong> 16 行 FP4 指令每条做 32,768 次 MAC，4 个 SIMD 各每 4 周期发射一次，合计平均每周期正好一条。换成 32 行指令，每条的工作量翻倍，发射间隔也翻倍，所以峰值不变。再按每次 MAC 计 2 FLOP，即可<a href="#peaks">复算整卡峰值</a>。</p>
-</section>
-<section id="gemm-tile">
-<div class="label">02b　/　AMD CDNA 5 · GEMM 分块算例</div>
-<h2>一个 256 × 256 的输出块为什么需要 512 个周期？</h2>
-<p class="intro">这里的 <strong>512 周期只覆盖一个 K = 256 的归约步骤</strong>，假设 4 个 SIMD 都能持续发射 FP4 矩阵指令。它不包括完整 K 维，也不是实测的内核运行时间。</p>
-<h3>第一步：把输出矩阵分给工作组</h3>
-<p>假设 A 为 4,096 × 8,192，B 为 8,192 × 4,096。采用普通 GEMM，不拆分 K 给多个工作组。每个工作组负责一个 256 × 256 输出块，沿 K 每次推进 256 个元素。<sup><a href="#s5">[5]</a></sup></p>
-<div class="pair">
-<div><h3>输出方向：并行分块</h3><p>每个方向有 4,096 ÷ 256 = 16 块，合计 <strong>16 × 16 = 256 个工作组</strong>。数量刚好等于 WGP 数，不代表调度器保证一对一分配。</p></div>
-<div><h3>归约方向：循环累加</h3><p>每个工作组要做 <strong>8,192 ÷ 256 = 32 步</strong>。每步读入新的 A、B 子块，更新同一个输出块，而不是产生 32 个独立的输出块。</p></div>
-</div>
-<h3>第二步：把一个工作组分成 4 个 Wave</h3>
-<p>示例用 128 个线程，即 4 个 Wave32，把输出块按 2 × 2 划分。每个 Wave 负责一个 128 × 128 子块。下表的行列是块内坐标，Wave 编号只表示工作分工，不指定硬件 SIMD 编号。</p>
-<table>
-<caption>同一行的 Wave 可复用 A 的行块，同一列的 Wave 可复用 B 的列块。</caption>
-<thead><tr><th scope="col">输出子块</th><th scope="col">第 0–127 列</th><th scope="col">第 128–255 列</th></tr></thead>
-<tbody>
-<tr><th scope="row">第 0–127 行</th><td>Wave 0：左上 128 × 128</td><td>Wave 1：右上 128 × 128</td></tr>
-<tr><th scope="row">第 128–255 行</th><td>Wave 2：左下 128 × 128</td><td>Wave 3：右下 128 × 128</td></tr>
-</tbody></table>
-<h3>第三步：按 Wave 数指令，再按 WGP 验算</h3>
-<table>
-<caption>每个 Wave 在一个 K 步内完成 128 × 128 × 256 次 MAC。各维度均能整除指令形状。</caption>
-<thead><tr><th scope="col">计算项</th><th scope="col">FP4 · 16 × 16 × 128</th><th scope="col">FP4 · 32 × 16 × 128</th></tr></thead>
-<tbody>
-<tr><th scope="row">沿 M、N、K 的指令数</th><td>128 ÷ 16，128 ÷ 16，256 ÷ 128</td><td>128 ÷ 32，128 ÷ 16，256 ÷ 128</td></tr>
-<tr><th scope="row">每 Wave 的 WMMA 数</th><td>8 × 8 × 2 = 128 条</td><td>4 × 8 × 2 = 64 条</td></tr>
-<tr><th scope="row">理想发射周期</th><td>128 × 4 = <strong>512 周期</strong></td><td>64 × 8 = <strong>512 周期</strong></td></tr>
-</tbody></table>
-<p>假设 4 个 Wave 分别在 4 个 SIMD 上并行推进，则 WGP 的理想耗时也是 512 周期，不是 4 × 512 周期。换用 WGP 的总吞吐量验算：</p>
-<aside><strong>每步：256 × 256 × 256 MAC ÷ 32,768 MAC/周期 = 512 周期。</strong><br>整个输出块：32 步 × 512 = 16,384 周期。若核心持续运行在 2.4 GHz，仅矩阵计算的理论耗时约为 6.83 微秒。</aside>
-<h3>用于仿真时，还要检查什么？</h3>
-<p>峰值公式只给出计算时间下界。上例每个 Wave 需要保存 128 × 128 个累加值，平均每个 Lane 就有 512 个 FP32 值。实际选块还要检查寄存器和 LDS 占用、可驻留 Wave 数、数据搬运与计算的重叠程度。若矩阵边长不能整除分块尺寸，还要计入边界填充或单独处理尾块的开销。</p>
-<p class="small">对应模拟器的 <code>calculate_peak_tflops</code>：<code>num_wgp</code> 取 256，<code>simd_per_wgp</code> 取 4，<code>mma_m/n/k</code> 取<strong>单条指令</strong>的形状，不是工作组的 256 × 256 × 256。<code>issue_cycles</code> 与指令形状、输入类型配套，不能再乘 Wave 宽度或驻留 Wave 数。</p>
-</section>
-<section id="memory">
-<div class="label">03　/　存储层次与推理</div>
-<h2>多出的 144 GB 显存可以放什么？</h2>
-<p>生成式模型推理要同时保留权重，以及已处理词元的键和值（KV 缓存）。权重大小相对固定，KV 缓存则随上下文长度和并发序列数增长。能否少切一张卡，取决于这两项加上工作区后是否仍能放进本地显存。</p>
-<div class="lab">
-<h3>交互估算｜单卡推理显存需求</h3>
-<p class="small">默认是一个假设的 700 亿参数、分组查询注意力（GQA）模型，不对应特定实测。按十进制 GB 计算，修改任意输入即可重算。</p>
-<form id="calculator" autocomplete="off">
-<div class="fields">
-<label>总参数量（十亿）<input name="params" type="number" min="0.01" max="100000" step="any" value="70" required></label>
-<label>权重位宽<select name="weight"><option value="16">16 位</option><option value="8">8 位</option><option value="4">4 位</option></select></label>
-<label>每条序列词元数<input name="tokens" type="number" min="1" max="10000000" value="131072" required></label>
-<label>并发序列数<input name="batch" type="number" min="1" max="100000" value="4" required></label>
-<label>注意力层数<input name="layers" type="number" min="1" max="10000" value="80" required></label>
-<label>每层 KV 头数<input name="heads" type="number" min="1" max="10000" value="8" required></label>
-<label>每头维度<input name="dim" type="number" min="1" max="65536" value="128" required></label>
-<label>KV 位宽<select name="kv"><option value="16">16 位</option><option value="8">8 位</option></select></label>
-</div>
-<output id="result" aria-live="polite">权重 140.00 GB ＋ KV 171.80 GB ＝ 311.80 GB。432 GB 卡剩余约 120.20 GB；288 GB 卡超出约 23.80 GB。</output>
-<button type="reset" hidden id="reset">恢复默认示例</button>
-</form>
-<noscript><p>脚本未启用，以上展示固定示例。可用下方公式手算。</p></noscript>
-</div>
-<h3>如何复算？</h3>
-<p><strong>权重字节数</strong> = 总参数个数 × 权重位宽 ÷ 8。<br><strong>KV 字节数</strong> = 2 × 层数 × KV 头数 × 每头维度 × 词元数 × 并发数 × KV 位宽 ÷ 8。<br>系数 2 分别对应键和值。默认每条序列的 KV 为 40 GiB，四条共 160 GiB，换算成十进制约为 171.80 GB。</p>
-<p><strong>估算边界：</strong>假设所有层均保留全长 KV，权重全部常驻、序列不共享前缀。未计入量化元数据、激活、显存碎片、运行时和通信工作区。剩余为正只说明两项能放下。滑动窗口、MLA、跨卡分片和训练优化器状态需要另算。</p>
-<h3>容量够用之后，才轮到带宽与缓存</h3>
-<p>同一批请求在预填充（Prefill）阶段能并行处理大量输入词元，矩阵复用率通常较高；逐词解码（Decode）在小批量下则常受权重和 KV 读取限制。随着批量增大，权重可在更多序列之间复用，瓶颈也可能转移。</p>
-<p>CDNA 5 将 L2 分到两个 I/O 裸片，每侧 96 MiB，保持一致性，但本地与远端访问带宽不同。Rubin 的架构文档描述了集中式 L2 和独立 HBM 控制器。两者都应测量实际 HBM 读写量与缓存命中率，而不是把所有访存都按标称 HBM 带宽计算。<sup><a href="#s4">[4]</a><a href="#s3">[3]</a></sup></p>
-</section>
-<section id="rack">
-<div class="label">04　/　多 GPU 系统</div>
-<h2>从单卡到 72 卡：数据经过哪一条链路？</h2>
-<p>一块 GPU 封装内的裸片互联、同机架 GPU 之间的高速互联（Scale-up）、跨机架网络（Scale-out）是三层不同的路径。即使都以 TB/s 标注，延迟、可用带宽和程序需要执行的同步操作也不同。</p>
-<table>
-<caption>以 72 GPU 机架为单位。算力和本地 HBM 带宽按已取整的单卡规格乘以 72，可能与厂商整架标称略有差异，不能当作跨卡通信带宽或实测吞吐量。<sup><a href="#s2">[2]</a><a href="#s8">[8]</a><a href="#s11">[11]</a><a href="#s12">[12]</a></sup></caption>
-<thead><tr><th scope="col">层次</th><th scope="col">AMD Helios</th><th scope="col">NVIDIA Vera Rubin NVL72</th></tr></thead>
-<tbody>
-<tr><th scope="row">计算平台</th><td>72 × MI455X，搭配 EPYC Venice CPU</td><td>72 × Rubin GPU，36 × Vera CPU</td></tr>
-<tr><th scope="row">整架 HBM4 容量</th><td>约 31 TB</td><td>约 20.7 TB</td></tr>
-<tr><th scope="row">BF16 稠密峰值之和</th><td>72 × 5 = 360 PFLOPS</td><td>72 × 4 = 288 PFLOPS</td></tr>
-<tr><th scope="row">本地 HBM 带宽之和</th><td>72 × 23.3 = 1,677.6 TB/s</td><td>72 × 19.2 = 1,382.4 TB/s</td></tr>
-<tr><th scope="row">机架内</th><td>以太网上的 Ultra Accelerator Link（UALoE），整架汇总最高约 260 TB/s</td><td>第六代 NVLink 与 NVLink Switch，产品表整架汇总 216 TB/s</td></tr>
-<tr><th scope="row">跨机架</th><td>Pensando AI 网卡及以太网交换网络</td><td>ConnectX-9 网卡，可配合 Spectrum-X 以太网方案</td></tr>
-<tr><th scope="row">集合通信库</th><td>RCCL（ROCm）</td><td>NCCL（CUDA）</td></tr>
-</tbody></table>
-<aside><strong>不能把整架当作一张大显卡。</strong> 例如，72 × 432 GB = 31,104 GB，这是本地显存容量之和。即使软件能统一寻址，访问另一张卡仍要经过互联。整架链路带宽之和也不等于任意两张卡之间的速度，或一次集合通信可达到的吞吐量。</aside>
-<h3>两类模型并行，对互联的要求不同</h3>
-<ol class="steps">
-<li><strong>张量并行（TP）：</strong>把一个矩阵分到了多张卡上。每层可能要用 All-Reduce 汇总部分结果，或用 Reduce-Scatter 分发归约结果。解码时消息较小，反复等待的启动延迟可能比峰值带宽更重要。</li>
-<li><strong>专家并行（EP）：</strong>MoE 按路由结果把词元发给不同专家，再把结果送回。All-to-All 的耗时会受专家负载倾斜、热点链路和最慢接收方影响。只跑均匀大消息带宽测试容易高估模型表现。</li>
-</ol>
-<h3>如何做一次有用的对照实验？</h3>
-<p>固定模型和总请求数，分别测试单个计算托盘内、跨托盘和跨机架三种放置方式。用相同消息尺寸测试集合通信，再测完整模型。若通信时间上升而端到端时间基本不变，说明部分传输可能已与计算重叠；若两者同步上升，优先检查分片方式、路由与拓扑。</p>
-</section>
-<section id="choice">
-<div class="label">05　/　工程决策</div>
-<h2>按负载选卡，而不是按峰值排名</h2>
-<table>
-<caption>以下是根据架构特点推导的测试建议，不是厂商跑分或跨平台实测结论。</caption>
-<thead><tr><th scope="col">工作负载</th><th scope="col">先验证的条件</th><th scope="col">建议记录的指标</th></tr></thead>
-<tbody>
-<tr><th scope="row">长上下文推理</th><td>MI455X 的额外显存是否让模型减少一次跨卡切分，或能容纳更多 KV？</td><td>峰值显存、首词延迟（TTFT）、每个输出词元耗时（TPOT）及 P99 尾延迟</td></tr>
-<tr><th scope="row">训练与预填充</th><td>两端先用相同 BF16 设置，再单独评估低精度。确认真实矩阵形状能高效利用计算单元。</td><td>达到相同目标损失的时间、有效词元/秒、每百万词元耗电量</td></tr>
-<tr><th scope="row">MoE 推理</th><td>固定专家数、每词元激活专家数和路由分布，区分专家计算与通信等待。</td><td>All-to-All 延迟、专家负载分布、满足延迟目标的吞吐量</td></tr>
-<tr><th scope="row">双精度科学计算</th><td>程序以稠密矩阵乘为主，还是稀疏矩阵、网格更新与向量运算为主？能否采用混合精度？</td><td>达到相同误差阈值的总时间、迭代次数、残差与可重复性</td></tr>
-</tbody></table>
-<h3>科学计算：原生 FP64 与矩阵模拟必须分开看</h3>
-<p>标准 Rubin 的 FP64 向量峰值是 <strong>33 TFLOPS</strong>。另一项 <strong>200 TFLOPS</strong> 指用 Tensor Core 进行多遍低精度计算来模拟双精度矩阵乘法的峰值，不能用于估算任意双精度代码。MI455X 是面向 AI 的型号，也不能代表 AMD 全部 HPC 产品。<sup><a href="#s1">[1]</a><a href="#s12">[12]</a></sup></p>
-<p><strong>另列的后续产品：</strong>AMD 已公布面向科学计算的 MI430X，列出 288 TFLOPS 原生 FP64 向量峰值，预计 2027 年供货；NVIDIA 公布的 Rubin HPC 预计 2028 年推出。这里仅作路线图参考，不与本文两款 AI GPU 混排，也不把计划当成交付。<sup><a href="#s13">[13]</a><a href="#s14">[14]</a></sup></p>
-<h3>从 CUDA 迁移到 ROCm，先盘点三类依赖</h3>
-<ol class="steps">
-<li><strong>框架与库：</strong>核对 PyTorch、推理框架、驱动和 GPU 的兼容版本。矩阵库可对照 cuBLASLt 与 hipBLASLt；集合通信可对照 NCCL 与 RCCL。接口接近不代表支持同样的精度和算法。</li>
-<li><strong>自定义算子：</strong>列出 CUDA 扩展、内联 PTX、特定架构的矩阵指令及融合注意力内核。先比较数值误差，再检查是否回退到较慢的通用实现。</li>
-<li><strong>端到端复测：</strong>固定模型版本、量化方式、输入与输出长度分布、并发和延迟目标。预热后重复测试并记录功率、版本及并行配置，比较满足同一质量目标时的成本。</li>
-</ol>
-<aside><strong>最重要的判断：</strong>如果两张卡都能装下同一模型，额外容量不会自动降低延迟；如果额外容量能让一次跨卡通信消失，它的价值可能超过单卡算力差距。先算容量，再测真实算子和通信，最后比较端到端结果。</aside>
-</section>
-<section id="sources">
-<div class="label">06　/　原始资料</div>
-<h2>官方规格、架构文档与开发者案例</h2>
-<p>按正文引用编号排列。产品表用于核对具体配置，架构文章用于解释机制，开发者案例中的优化只对给定内核与条件成立。网页会更新，复核时请同时记录产品型号和表格列名。</p>
-<ol class="refs">
-<li id="s1"><a href="https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html">AMD｜Instinct MI455X 产品规格</a> · 精度、显存与峰值</li>
-<li id="s2"><a href="https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/">NVIDIA｜Vera Rubin NVL72 产品表</a> · 单 GPU、超级芯片与整架三列，注意稀疏脚注</li>
-<li id="s3"><a href="https://developer.nvidia.com/blog/inside-nvidia-rubin-gpu-architecture-powering-the-era-of-agentic-ai/">NVIDIA Developer｜Rubin GPU 架构详解</a> · 封装、TMA、矩阵计算与注意力</li>
-<li id="s4"><a href="https://rocm.blogs.amd.com/software-tools-optimization/hipkittens-gemm-ladder/README.html">AMD ROCm｜Helios GPU 矩阵乘法逐步优化</a> · 表 1–3：物理层次、线程组织与缓存</li>
-<li id="s5"><a href="https://rocm.blogs.amd.com/software-tools-optimization/mi450-asm-fp4-gemm-opt/README.html">AMD ROCm｜MI455X 汇编级 FP4 GEMM 设计</a> · 稠密峰值、TDM 与多播</li>
-<li id="s6"><a href="https://newsroom.amd.com/news/amd-advances-instinct-mi400-series-ai-scientific-computing/">AMD｜MI400 系列产品更新</a> · MI450X 与 MI455X 的定位差异</li>
-<li id="s7"><a href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html">NVIDIA｜CUDA 编程模型</a> · 线程块、Warp 与共享内存</li>
-<li id="s8"><a href="https://rocm.blogs.amd.com/ecosystems-and-partners/cdna5-helios/README.html">AMD ROCm｜从 CDNA 5 到 Helios 机架</a> · 量化、互联和机架组成</li>
-<li id="s9"><a href="https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html">AMD ROCm｜GPU 硬件规格表</a> · 对照 MI355X 的 Wavefront 宽度与 LDS</li>
-<li id="s10"><a href="https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/">NVIDIA Developer｜Blackwell Ultra 架构</a> · 上一代 Tensor Memory 与矩阵乘法</li>
-<li id="s11"><a href="https://docs.nvidia.com/reference-architectures/vera-rubin-nvl72-ai-factory/system-hardware">NVIDIA｜Vera Rubin NVL72 系统参考架构</a> · 计算托盘、交换托盘与网络</li>
-<li id="s12"><a href="https://developer.nvidia.com/blog/inside-the-nvidia-rubin-platform-six-new-chips-one-ai-supercomputer/">NVIDIA Developer｜Vera Rubin 平台六种芯片</a> · 见表 3 的 FP64 模拟说明</li>
-<li id="s13"><a href="https://www.amd.com/en/products/accelerators/instinct/mi400/mi430x.html">AMD｜Instinct MI430X</a> · 科学计算与原生双精度</li>
-<li id="s14"><a href="https://blogs.nvidia.com/blog/rubin-hpc/">NVIDIA｜Rubin HPC 发布说明</a> · 未来产品与预计时间</li>
-<li id="s15"><a href="https://jp.micron.com/content/dam/micron/global/public/products/memory/high-bandwidth-memory/agentic-ai-in-data-centers-and-role-of-hbm-white-paper.pdf#page=4">Micron｜数据中心 AI 与 HBM 白皮书</a> · HBM4 单栈位宽、容量及堆栈配置</li>
-</ol>
-<p class="small">资料整理日期：2026 年 12 月 21 日。2026 年 12 月 22 日补充峰值算力、显存带宽、WMMA 硬件映射及 GEMM 分块算例。范围限于数据中心计算 GPU，不含消费级 Radeon 和 GeForce。正文、样式与估算逻辑均保存在本文件中；只有打开外部资料链接时才需要联网。</p>
-</section>
-</main>
-<footer><span>AMD CDNA 5 / NVIDIA Rubin　·　中文技术资料</span><a href="#top">返回顶部 ↑</a></footer>
-<script>
-const form=document.getElementById('calculator');
-const result=document.getElementById('result');
-function calculate(){
-  if(!form.checkValidity()){result.textContent='请为各项输入有效的正数，词元、并发、层数、头数和维度须为整数。';return;}
-  const value=name=>Number(form.elements.namedItem(name).value);
-  const weights=value('params')*value('weight')/8;
-  const cache=2*value('layers')*value('heads')*value('dim')*value('tokens')*value('batch')*value('kv')/8/1e9;
-  const total=weights+cache;
-  const balance=cap=>`${cap} GB 卡${total>cap?'超出':'剩余'}约 ${Math.abs(cap-total).toFixed(2)} GB`;
-  result.textContent=`权重 ${weights.toFixed(2)} GB ＋ KV ${cache.toFixed(2)} GB ＝ ${total.toFixed(2)} GB。${balance(432)}；${balance(288)}。`;
-}
-form.addEventListener('input',calculate);
-form.addEventListener('submit',e=>{e.preventDefault();calculate()});
-form.addEventListener('reset',()=>setTimeout(calculate,0));
-document.getElementById('reset').hidden=false;
-const printButton=document.getElementById('print');
-printButton.hidden=false;printButton.addEventListener('click',()=>window.print());
-calculate();
-</script>
+  <header>
+    <div>
+      <div class="meta"><span>架构研究笔记　/　2026.12.21</span><button id="print" type="button" hidden>打印 / 保存 PDF</button>
+      </div>
+      <h1>AMD 与 NVIDIA 数据中心 GPU 架构对比</h1>
+      <p class="hero-sub">AMD Instinct MI455X（CDNA 5）与 NVIDIA Rubin</p>
+      <p>面向 AI 训练、推理与科学计算。从一个线程组如何做矩阵乘法，看到 72 块 GPU 如何交换数据。</p>
+    </div>
+  </header>
+  <nav aria-label="目录">
+    <div><a href="#compare">01 单卡规格</a><a href="#peaks">01a 峰值计算</a><a href="#compute">02 执行架构</a><a href="#wmma">02a
+        WMMA 映射</a><a href="#gemm-tile">02b 分块算例</a><a href="#simd-resources">02c 向量与矩阵资源</a><a href="#memory">03
+        显存估算</a><a href="#rack">04 机架互联</a><a href="#choice">05 选型与实测</a><a href="#sources">06 资料索引</a></div>
+  </nav>
+  <main>
+    <section id="compare">
+      <div class="label">01　/　单 GPU 对比</div>
+      <h2>先看容量、计算精度和部署平台</h2>
+      <p class="intro">在本文选取的两种机架配置中，MI455X 每卡有 <strong>432 GB</strong> 显存，比 Rubin 多 <strong>144
+          GB</strong>。对大模型推理，关键是这部分空间能否让权重和 KV 缓存同时留在一张卡上。对科学计算，结论可能反过来：标准 Rubin 的原生 FP64 向量峰值更高。</p>
+      <table>
+        <caption>厂商公布的单 GPU 理论规格，不是应用实测。AMD 以 Helios 为背景，NVIDIA 采用 Vera Rubin NVL72 产品表的单 GPU 列。<sup><a
+              href="#s1">[1]</a><a href="#s2">[2]</a><a href="#s3">[3]</a><a href="#s4">[4]</a><a
+              href="#s5">[5]</a></sup></caption>
+        <thead>
+          <tr>
+            <th scope="col">项目</th>
+            <th scope="col">AMD Instinct MI455X</th>
+            <th scope="col">NVIDIA Rubin GPU</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">计算芯片</th>
+            <td>8 个计算芯粒（XCD），堆叠在 2 个 I/O 裸片上</td>
+            <td>2 个计算裸片，以封装内 NV-HBI 互联</td>
+          </tr>
+          <tr>
+            <th scope="row">计算组织</th>
+            <td>256 个工作组处理器（WGP）</td>
+            <td>224 个流式多处理器（SM），896 个 Tensor Core</td>
+          </tr>
+          <tr>
+            <th scope="row">线程执行组</th>
+            <td>Wave32，每组 32 线程</td>
+            <td>Warp，每组 32 线程</td>
+          </tr>
+          <tr>
+            <th scope="row">HBM4 容量</th>
+            <td>12 × 36 GB = 432 GB</td>
+            <td>8 × 36 GB = 288 GB</td>
+          </tr>
+          <tr>
+            <th scope="row"><a href="#bandwidth">峰值显存带宽</a></th>
+            <td><strong>23.3 TB/s</strong></td>
+            <td><strong>19.2 TB/s</strong>（NVL72）</td>
+          </tr>
+          <tr>
+            <th scope="row">FP32 向量峰值</th>
+            <td><a href="#simd-resources">315 TFLOPS</a></td>
+            <td>130 TFLOPS</td>
+          </tr>
+          <tr>
+            <th scope="row">BF16 / FP16 矩阵</th>
+            <td>5 PFLOPS（稠密）</td>
+            <td>4 PFLOPS（稠密）</td>
+          </tr>
+          <tr>
+            <th scope="row">FP8 矩阵</th>
+            <td>20.1 PFLOPS（OCP FP8）</td>
+            <td>17.5 PFLOPS（稠密训练）</td>
+          </tr>
+          <tr>
+            <th scope="row">4 位矩阵</th>
+            <td>40.3 PFLOPS（稠密 MXFP4）</td>
+            <td>35 PFLOPS（稠密 NVFP4 训练）；50 PFLOPS（稀疏 NVFP4 推理）</td>
+          </tr>
+          <tr>
+            <th scope="row">FP64 向量</th>
+            <td>5 TFLOPS</td>
+            <td>33 TFLOPS</td>
+          </tr>
+          <tr>
+            <th scope="row">机架内互联 / 卡</th>
+            <td>UALoE，最高 3.6 TB/s</td>
+            <td>NVLink 6，3 TB/s</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="small">1 PFLOPS = 1,000 TFLOPS。HBM 带宽表示访问本卡显存的速率，机架内互联带宽表示 GPU 之间的数据交换速率。两者不能相加。WGP 和 SM
+        的内部资源不同，数量不能直接换算成性能。</p>
+      <aside><strong>为什么其他资料写的是 22 TB/s？</strong> NVIDIA 的 Rubin 架构文章列出最高 22 TB/s HBM 带宽、3.6 TB/s NVLink 带宽；NVL72 产品表则列出
+        19.2 和 3 TB/s。本文区分两个来源，不推测差异成因。做采购或建模时请按目标系统的规格书取值。<sup><a href="#s2">[2]</a><a href="#s3">[3]</a></sup></aside>
+      <p><strong>同代型号也要区分。</strong> AMD 另有 288 GB 的 MI450X，厂商称其核心算力、显存带宽及互联能力与 MI455X 相同。因此“显存多
+        50%”只适用于表中这一对型号，不是两家所有产品的差异。<sup><a href="#s6">[6]</a></sup></p>
+    </section>
+    <section id="peaks">
+      <div class="label">01a　/　单卡峰值计算</div>
+      <h2>峰值算力和显存带宽怎么算？</h2>
+      <p>算力回答“每秒最多做多少次运算”，带宽回答“每秒最多搬多少字节”。以下均按十进制计算：1 TFLOPS = 10¹² FLOP/s，1 PFLOPS = 10¹⁵ FLOP/s，1 TB/s = 10¹² 字节/秒。
+      </p>
+      <h3>1　计算单元 × 每周期吞吐量 × 频率</h3>
+      <aside><strong>峰值算力 P（PFLOPS）= N × F × 2 × f（GHz）÷ 10⁶</strong><br>N 是启用的计算单元数，F 是每个单元每周期在指定精度下完成的标量等效乘加次数，f
+        是对应的核心频率。一次乘加 a × b + c 计 2 FLOP。如果资料已给出 FLOP/周期，就不要再乘 2。</aside>
+      <p><strong>AMD MI455X｜从 WGP 复算。</strong> 以稠密 MXFP4 为例，按<a href="#wmma">每个 WGP 每周期 32,768 次乘加</a>、峰值频率 2.4 GHz
+        计算：<br><strong>256 × 32,768 × 2 × 2.4 ÷ 10⁶ ≈ 40.27 PFLOPS</strong>，取一位小数为 40.3。这里的吞吐量已包含 WGP 内部所有执行单元，不能再乘 4 个
+        SIMD 或 32 个线程。AMD 的开发者文章也用标称峰值折算这一吞吐量，因此这是口径核对，不是独立实测。<sup><a href="#s5">[5]</a></sup></p>
+      <p><strong>NVIDIA Rubin｜从 NVL72 规格交叉核对。</strong> 产品表没有同时列出各精度的每周期乘加次数和对应频率，不用假设时钟。按 72 块同型号 GPU 的理论算力之和，单卡峰值 =
+        整架峰值 ÷ 72。例如稠密 NVFP4 为 <strong>2,520 ÷ 72 = 35 PFLOPS</strong>；稀疏推理的 3,600 ÷ 72 = 50 PFLOPS 不能代替稠密值。<sup><a
+            href="#s2">[2]</a></sup></p>
+      <h3 id="bandwidth">2　HBM 堆栈数 × 单栈位宽 × 每引脚数据率</h3>
+      <aside><strong>峰值显存带宽 B（TB/s）= S × W × R ÷ 8 ÷ 1,000</strong><br>S 是并行工作的 HBM 堆栈数，W 是每栈数据位宽（bit），R
+        是每个数据引脚的有效传输速率（Gb/s）。除以 8 将 bit 转为字节，再除以 1,000 将 GB/s 转为 TB/s。若 R 已是有效数据率，不再乘 2。</aside>
+      <table>
+        <caption>按每栈 2,048 bit 的 HBM4 接口折算。等效速率 R = B × 8,000 ÷ (S × W)，由产品带宽反推，并非厂商公布的实际工作频率。<sup><a
+              href="#s1">[1]</a><a href="#s2">[2]</a><a href="#s4">[4]</a><a href="#s15">[15]</a></sup></caption>
+        <thead>
+          <tr>
+            <th scope="col">计算项</th>
+            <th scope="col">MI455X</th>
+            <th scope="col">Rubin（NVL72）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">总数据位宽</th>
+            <td>12 × 2,048 = 24,576 bit</td>
+            <td>8 × 2,048 = 16,384 bit</td>
+          </tr>
+          <tr>
+            <th scope="row">等效每引脚速率</th>
+            <td>23.3 × 8,000 ÷ 24,576 ≈ 7.585 Gb/s</td>
+            <td>19.2 × 8,000 ÷ 16,384 = 9.375 Gb/s</td>
+          </tr>
+          <tr>
+            <th scope="row">代入带宽公式</th>
+            <td>24,576 × 7.585 ÷ 8,000<br>≈ <strong>23.3 TB/s</strong></td>
+            <td>16,384 × 9.375 ÷ 8,000<br>= <strong>19.2 TB/s</strong></td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>3　用峰值判断算子更受算力还是带宽限制</h3>
+      <p>算术强度 I = 运算量 ÷ 实际访问 HBM 的字节数（含读写）。简化的 Roofline 模型给出<strong>性能上限 = min(P, B × I)</strong>，其中 P 用 FLOP/s、B
+        用字节/秒。两项相等时的分界点为 <strong>I* = 1,000 × P（PFLOPS）÷ B（TB/s）</strong>。</p>
+      <table>
+        <caption>用产品表中对应精度的稠密峰值计算，单位为 FLOP/字节。低于分界点时，显存带宽给出的上限更低。</caption>
+        <thead>
+          <tr>
+            <th scope="col">矩阵精度</th>
+            <th scope="col">MI455X</th>
+            <th scope="col">Rubin（NVL72）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">BF16 / FP16</th>
+            <td>5,000 ÷ 23.3 ≈ 214.6</td>
+            <td>4,000 ÷ 19.2 ≈ 208.3</td>
+          </tr>
+          <tr>
+            <th scope="row">FP8</th>
+            <td>20,100 ÷ 23.3 ≈ 862.7</td>
+            <td>17,500 ÷ 19.2 ≈ 911.5</td>
+          </tr>
+          <tr>
+            <th scope="row">MXFP4 / NVFP4</th>
+            <td>40,300 ÷ 23.3 ≈ 1,729.6</td>
+            <td>35,000 ÷ 19.2 ≈ 1,822.9</td>
+          </tr>
+        </tbody>
+      </table>
+      <p><strong>算例：</strong>一个 BF16 算子每访问 1 字节 HBM 做 100 FLOP，低于两卡分界点。此时 MI455X 的理论上限是 23.3 × 100 = 2,330 TFLOPS，Rubin
+        为 19.2 × 100 = 1,920 TFLOPS。实际性能还受缓存、调度、同步和访存效率影响。</p>
+    </section>
+    <section id="compute">
+      <div class="label">02　/　执行与数据搬运</div>
+      <h2>都是 32 线程一组，矩阵乘法为何仍需分别优化？</h2>
+      <p>以通用矩阵乘法（GEMM）<strong>C = A × B</strong> 为例。一个线程块只负责输出矩阵的一小块，称为分块（tile）。它沿着两个输入共享的维度 K 反复读取 A、B
+        子块并累加。性能取决于每轮能算多少、同一份数据能复用几次，以及下一轮数据能否及时到达。</p>
+      <div class="pair">
+        <div>
+          <h3>AMD｜WGP 与 Wave32</h3>
+          <p>每个 XCD 含 32 个 WGP，每个 WGP 有 4 个 SIMD32 向量执行单元。工作组内的多个 Wave 共享本地数据存储（LDS）。CDNA 5 每个 WGP 最多可分配 320 KiB LDS。
+          </p>
+          <p>以 AMD 的 FP4 内核为例，张量数据搬运器（TDM）异步将数据送入 LDS，Wave 再用 WMMA 指令执行矩阵乘加。分块布局不当会造成 LDS 存储体或分区冲突。<sup><a
+                href="#s4">[4]</a><a href="#s5">[5]</a></sup></p>
+        </div>
+        <div>
+          <h3>NVIDIA｜SM 与 Warp</h3>
+          <p>CUDA 的一个线程块在一个 SM 内执行，块内 Warp 可通过共享内存交换数据。Tensor Core 负责矩阵乘加。张量内存加速器（TMA）负责搬运数据，和保存矩阵中间值的 Tensor Memory
+            不是同一部件。</p>
+          <p>Rubin 扩大了 Tensor Core 每周期处理的 K 维数据量。NVIDIA 的示例中，Blackwell 需要 4 轮的工作缩至 2 轮，减少了循环开销；这不表示整个应用快一倍。<sup><a
+                href="#s3">[3]</a><a href="#s7">[7]</a></sup></p>
+        </div>
+      </div>
+      <h3>同一块权重，怎样少搬几次？</h3>
+      <p><strong>AMD 的例子：相邻工作组共用一份输入。</strong> 假设四个工作组计算同一行的四个输出块，它们需要相同的 A 子块、不同的 B 子块。开发者可以把工作组排成簇，显式使用 L2 多播，把一份 A
+        子块分发给多个 WGP。省下的是重复请求，不是把全部显存流量降到四分之一。<sup><a href="#s5">[5]</a></sup></p>
+      <p><strong>NVIDIA 的例子：切换专家时少改元数据。</strong> 混合专家模型（MoE）的权重可能布局相同、地址不同。Rubin 的 TMA
+        可以复用一个描述符，在指令中直接覆盖地址和步长，减少修改内存中描述符的工作。它不消除读取新专家权重的开销。<sup><a href="#s3">[3]</a></sup></p>
+      <h3>4 位数据：压缩格式不同，解码位置也不同</h3>
+      <p>MXFP4 和 NVFP4 都用低位宽数值配合分块缩放，但缩放规则与数据布局不同。迁移量化模型需要核对权重格式、缩放因子和算子支持，不能只改精度名称。除常规 FP4 外，两家还提供查表路径：</p>
+      <ul class="steps">
+        <li><strong>CDNA 5：</strong>4 位查表指令在向量算术单元（VALU）上运行，可在矩阵乘法前将压缩值转换成 MXFP4、MXFP6 或 MXFP8。<sup><a
+              href="#s8">[8]</a></sup></li>
+        <li><strong>Rubin：</strong>矩阵 B 可用 3 位索引表示权重，Tensor Core 在计算中直接查表。它与产品表的 NVFP4 峰值不是同一个指标。<sup><a
+              href="#s3">[3]</a></sup></li>
+      </ul>
+      <aside><strong>迁移旧内核时：</strong>上一代 AMD MI355X（CDNA 4）用 Wave64；CDNA 5 改为 Wave32。优先检查写死的 64 线程归约、掩码、跨线程交换和 LDS
+        布局。NVIDIA 从 Blackwell Ultra 到 Rubin 仍要重新选择 K 维分块和流水线深度。线程组宽度相同，并不代表两套指令或同步语义相同。<sup><a href="#s9">[9]</a><a
+            href="#s10">[10]</a></sup></aside>
+    </section>
+    <section id="wmma">
+      <div class="label">02a　/　AMD CDNA 5 · 指令与硬件</div>
+      <h2>一条 WMMA 指令由谁执行？</h2>
+      <p class="intro"><strong>Wave32 是协同工作的 32 个线程，SIMD32 是执行这些线程指令的硬件，WGP 包含 4 个 SIMD32。</strong>一条 WMMA 描述整个 Wave
+        共同完成的矩阵乘加，不是每个线程各做一遍。</p>
+      <table>
+        <caption>以 MI455X 为例。左侧是软件如何分工，右侧是硬件如何执行。<sup><a href="#s4">[4]</a><a href="#s5">[5]</a></sup></caption>
+        <thead>
+          <tr>
+            <th scope="col">层级</th>
+            <th scope="col">软件分工</th>
+            <th scope="col">硬件对应关系</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">网格 Grid</th>
+            <td>把输出矩阵划成多个工作组负责的块。</td>
+            <td>8 个 XCD，每个有 2 个着色器引擎（SE），每个 SE 有 16 个 WGP，共 256 个 WGP。</td>
+          </tr>
+          <tr>
+            <th scope="row">工作组 Workgroup</th>
+            <td>组内多个 Wave 共享输入分块，通过 LDS 交换数据。</td>
+            <td>同组 Wave 调度到同一个 WGP。一个 WGP 可驻留多少组取决于寄存器、LDS 等资源。</td>
+          </tr>
+          <tr>
+            <th scope="row">执行组 Wave32</th>
+            <td>32 个线程共同发出一条 Wave 级矩阵乘加指令（WMMA）。</td>
+            <td>按一个 SIMD32 的发射吞吐量计数。一个 SIMD 可调度多个驻留 Wave。</td>
+          </tr>
+          <tr>
+            <th scope="row">线程 Thread</th>
+            <td>每个线程持有操作数片段和部分累加结果。</td>
+            <td>线程对应 SIMD 中的一个通道（Lane）。32 个 Lane 的贡献已包含在整条指令的计算量中。</td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>16 × 16 × 128 里的三个数，不是线程数</h3>
+      <p>对 <strong>D = A × B + C</strong>，M 和 N 决定输出块的行数和列数，K 是每个点积的长度。指令读入 A（16 × 128）和 B（128 × 16），更新 16 × 16 = 256
+        个累加值，每个值需要 128 次乘加。因此一条指令做 <strong>256 × 128 = 32,768 次标量等效乘加（MAC）</strong>。</p>
+      <p>以双 FP4 输入、FP32 累加为例，A、B 各含 2,048 个 FP4 元素。按 32 个 Lane 均摊，每个 Lane 分到 A、B 各 64 个元素（各 32 字节）和 8 个 FP32 累加值（32
+        字节）。这是逻辑数据量，不含缩放因子、临时寄存器或填充，也不指定每个 Lane 持有的矩阵坐标。</p>
+      <h3>从一条指令换算到一个 WGP</h3>
+      <aside><strong>每 WGP 每周期 MAC = M × N × K ÷ 发射间隔 × 4</strong><br>先除以每个 SIMD 连续发射同类指令的间隔，再乘 WGP 内的 4 个
+        SIMD。发射间隔描述稳态吞吐量，不代表结果经过相同周期就能供下一条依赖指令使用。</aside>
+      <table>
+        <caption>稠密矩阵运算。AMD 在开发者文章中根据公开峰值折算发射间隔，以下是模型推导，不是指令延迟实测。<sup><a href="#s5">[5]</a></sup></caption>
+        <thead>
+          <tr>
+            <th scope="col">计算项</th>
+            <th scope="col">FP8 等混合格式<br>非双 FP4</th>
+            <th scope="col">双 FP4<br>16 行</th>
+            <th scope="col">双 FP4<br>32 行</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">M × N × K</th>
+            <td>16 × 16 × 128</td>
+            <td>16 × 16 × 128</td>
+            <td>32 × 16 × 128</td>
+          </tr>
+          <tr>
+            <th scope="row">MAC / 指令</th>
+            <td>32,768</td>
+            <td>32,768</td>
+            <td>65,536</td>
+          </tr>
+          <tr>
+            <th scope="row">发射间隔</th>
+            <td>8 周期</td>
+            <td>4 周期</td>
+            <td>8 周期</td>
+          </tr>
+          <tr>
+            <th scope="row">MAC / SIMD / 周期</th>
+            <td>4,096</td>
+            <td>8,192</td>
+            <td>8,192</td>
+          </tr>
+          <tr>
+            <th scope="row">MAC / WGP / 周期</th>
+            <td><strong>16,384</strong></td>
+            <td><strong>32,768</strong></td>
+            <td><strong>32,768</strong></td>
+          </tr>
+          <tr>
+            <th scope="row">单卡峰值（PFLOPS）</th>
+            <td>20.13</td>
+            <td>40.27</td>
+            <td>40.27</td>
+          </tr>
+        </tbody>
+      </table>
+      <p><strong>为什么两个数字恰好都是 32,768？</strong> 16 行 FP4 指令每条做 32,768 次 MAC，4 个 SIMD 各每 4 周期发射一次，合计平均每周期正好一条。换成 32
+        行指令，每条的工作量翻倍，发射间隔也翻倍，所以峰值不变。再按每次 MAC 计 2 FLOP，即可<a href="#peaks">复算整卡峰值</a>。</p>
+    </section>
+    <section id="gemm-tile">
+      <div class="label">02b　/　AMD CDNA 5 · GEMM 分块算例</div>
+      <h2>一个 256 × 256 的输出块为什么需要 512 个周期？</h2>
+      <p class="intro">这里的 <strong>512 周期只覆盖一个 K = 256 的归约步骤</strong>，假设 4 个 SIMD 都能持续发射 FP4 矩阵指令。它不包括完整 K
+        维，也不是实测的内核运行时间。</p>
+      <h3>第一步：把输出矩阵分给工作组</h3>
+      <p>假设 A 为 4,096 × 8,192，B 为 8,192 × 4,096。采用普通 GEMM，不拆分 K 给多个工作组。每个工作组负责一个 256 × 256 输出块，沿 K 每次推进 256 个元素。<sup><a
+            href="#s5">[5]</a></sup></p>
+      <div class="pair">
+        <div>
+          <h3>输出方向：并行分块</h3>
+          <p>每个方向有 4,096 ÷ 256 = 16 块，合计 <strong>16 × 16 = 256 个工作组</strong>。数量刚好等于 WGP 数，不代表调度器保证一对一分配。</p>
+        </div>
+        <div>
+          <h3>归约方向：循环累加</h3>
+          <p>每个工作组要做 <strong>8,192 ÷ 256 = 32 步</strong>。每步读入新的 A、B 子块，更新同一个输出块，而不是产生 32 个独立的输出块。</p>
+        </div>
+      </div>
+      <h3>第二步：把一个工作组分成 4 个 Wave</h3>
+      <p>示例用 128 个线程，即 4 个 Wave32，把输出块按 2 × 2 划分。每个 Wave 负责一个 128 × 128 子块。下表的行列是块内坐标，Wave 编号只表示工作分工，不指定硬件 SIMD 编号。</p>
+      <table>
+        <caption>同一行的 Wave 可复用 A 的行块，同一列的 Wave 可复用 B 的列块。</caption>
+        <thead>
+          <tr>
+            <th scope="col">输出子块</th>
+            <th scope="col">第 0–127 列</th>
+            <th scope="col">第 128–255 列</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">第 0–127 行</th>
+            <td>Wave 0：左上 128 × 128</td>
+            <td>Wave 1：右上 128 × 128</td>
+          </tr>
+          <tr>
+            <th scope="row">第 128–255 行</th>
+            <td>Wave 2：左下 128 × 128</td>
+            <td>Wave 3：右下 128 × 128</td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>第三步：按 Wave 数指令，再按 WGP 验算</h3>
+      <table>
+        <caption>每个 Wave 在一个 K 步内完成 128 × 128 × 256 次 MAC。各维度均能整除指令形状。</caption>
+        <thead>
+          <tr>
+            <th scope="col">计算项</th>
+            <th scope="col">FP4 · 16 × 16 × 128</th>
+            <th scope="col">FP4 · 32 × 16 × 128</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">沿 M、N、K 的指令数</th>
+            <td>128 ÷ 16，128 ÷ 16，256 ÷ 128</td>
+            <td>128 ÷ 32，128 ÷ 16，256 ÷ 128</td>
+          </tr>
+          <tr>
+            <th scope="row">每 Wave 的 WMMA 数</th>
+            <td>8 × 8 × 2 = 128 条</td>
+            <td>4 × 8 × 2 = 64 条</td>
+          </tr>
+          <tr>
+            <th scope="row">理想发射周期</th>
+            <td>128 × 4 = <strong>512 周期</strong></td>
+            <td>64 × 8 = <strong>512 周期</strong></td>
+          </tr>
+        </tbody>
+      </table>
+      <p>假设 4 个 Wave 分别在 4 个 SIMD 上并行推进，则 WGP 的理想耗时也是 512 周期，不是 4 × 512 周期。换用 WGP 的总吞吐量验算：</p>
+      <aside><strong>每步：256 × 256 × 256 MAC ÷ 32,768 MAC/周期 = 512 周期。</strong><br>整个输出块：32 步 × 512 = 16,384 周期。若核心持续运行在
+        2.4 GHz，仅矩阵计算的理论耗时约为 6.83 微秒。</aside>
+      <h3>用于仿真时，还要检查什么？</h3>
+      <p>峰值公式只给出计算时间下界。上例每个 Wave 需要保存 128 × 128 个累加值，平均每个 Lane 就有 512 个 FP32 值。实际选块还要检查寄存器和 LDS 占用、可驻留 Wave
+        数、数据搬运与计算的重叠程度。若矩阵边长不能整除分块尺寸，还要计入边界填充或单独处理尾块的开销。</p>
+      <p class="small">对应模拟器的 <code>calculate_peak_tflops</code>：<code>num_wgp</code> 取 256，<code>simd_per_wgp</code> 取
+        4，<code>mma_m/n/k</code> 取<strong>单条指令</strong>的形状，不是工作组的 256 × 256 × 256。<code>issue_cycles</code>
+        与指令形状、输入类型配套，不能再乘 Wave 宽度或驻留 Wave 数。</p>
+    </section>
+    <section id="simd-resources">
+      <div class="label">02c　/　AMD CDNA 5 · 向量与矩阵资源</div>
+      <h2>一个 SIMD32 有几个 VALU 和 Matrix Core？</h2>
+      <p class="intro"><strong>能确定的是 32 个向量通道，不能据此认定有 32 个独立的 VALU 模块，或每个 SIMD32 独占一个 Matrix Core。</strong>本文引用的 MI455X
+        资料给出了执行宽度和矩阵指令吞吐量，但不足以确认这些运算电路如何划分、是否由多个 SIMD 共享。<sup><a href="#s1">[1]</a><a href="#s4">[4]</a><a
+            href="#s5">[5]</a></sup></p>
+      <div class="pair">
+        <div>
+          <h3>向量算术单元（VALU）</h3>
+          <p>执行逐元素加法、乘加、转换等操作。普通 FP32 向量乘加中，32 个 Lane 各计算一个 <code>a × b + c</code>，整条指令共做 32 次乘加，即 64 FLOP。</p>
+        </div>
+        <div>
+          <h3>矩阵计算资源（Matrix Core）</h3>
+          <p>执行 WMMA 等矩阵乘加操作。32 个线程共同更新一个矩阵块。计算量由 M、N、K 决定，不能把整个矩阵块的工作量再乘以 32。<a href="#wmma">回看指令映射</a>。</p>
+        </div>
+      </div>
+      <h3>硬件宽度与每周期吞吐量分别怎么数？</h3>
+      <table>
+        <caption>MI455X 有 256 个 WGP，每个 WGP 有 4 个 SIMD32。下表的乘加次数是按单一路径满载折算的理论吞吐量，不是物理乘加器的数量，各行峰值不能直接相加。</caption>
+        <thead>
+          <tr>
+            <th scope="col">统计项</th>
+            <th scope="col">每 SIMD32</th>
+            <th scope="col">每 WGP</th>
+            <th scope="col">整张 GPU</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">SIMD32 数</th>
+            <td>1</td>
+            <td>4</td>
+            <td>1,024</td>
+          </tr>
+          <tr>
+            <th scope="row">向量通道数</th>
+            <td>32</td>
+            <td>128</td>
+            <td>32,768</td>
+          </tr>
+          <tr>
+            <th scope="row">FP32 向量乘加 / 周期</th>
+            <td>64</td>
+            <td>256</td>
+            <td>65,536</td>
+          </tr>
+          <tr>
+            <th scope="row">FP8 矩阵乘加 / 周期</th>
+            <td>4,096</td>
+            <td>16,384</td>
+            <td>4,194,304</td>
+          </tr>
+          <tr>
+            <th scope="row">FP4 矩阵乘加 / 周期</th>
+            <td>8,192</td>
+            <td>32,768</td>
+            <td>8,388,608</td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>为什么 32 个 Lane 可以按每周期 64 次 FP32 乘加估算？</h3>
+      <p>一条普通向量指令的工作量与一周期内能完成的工作量不同。CDNA 5 支持打包运算和双发射指令（VOPD）。符合指令配对、操作数和寄存器要求时，峰值可按每 Lane 每周期 2 次 FP32
+        乘加折算。打包和双发射是理解该峰值的两种途径，不能各乘一次 2。<sup><a href="#s16">[16]</a><a href="#s17">[17]</a></sup></p>
+      <aside><strong>单个 SIMD32：</strong>32 Lane × 2 次乘加 × 2 FLOP/乘加 = 128 FLOP/周期。<br><strong>整卡：</strong>256 WGP × 4
+        SIMD/WGP × 128 FLOP/周期 × 2.4 GHz = 314.5728 TFLOPS，与<a href="#compare">标称 315 TFLOPS</a> 一致。这个核对不证明每个 SIMD32 有
+        64 个独立物理 ALU。</aside>
+      <h3>模拟器如何避免重复计数？</h3>
+      <p><strong>矩阵路径：</strong>拿双 FP4 的 16 × 16 × 128 指令举例，每 SIMD 每周期的 8,192
+        次乘加已经包含矩阵执行资源的贡献。<code>calculate_peak_tflops</code> 只需再乘每 WGP 的 SIMD 数、WGP 数、每次乘加的 FLOP 数和频率。若再假设一个 Matrix Core
+        数量作为乘数，就会把同一份算力算两次。</p>
+      <p><strong>混合路径：</strong>例如，VALU
+        可用查表指令解压下一块权重，同时矩阵资源处理当前块。只有数据独立且满足发射条件的指令才能重叠。估算时间时应分别计算向量、矩阵和搬运耗时；完全重叠时取三者最大值作为理想下界，有依赖时还要计入无法重叠的部分。<sup><a
+            href="#s5">[5]</a><a href="#s8">[8]</a></sup></p>
+    </section>
+    <section id="memory">
+      <div class="label">03　/　存储层次与推理</div>
+      <h2>多出的 144 GB 显存可以放什么？</h2>
+      <p>生成式模型推理要同时保留权重，以及已处理词元的键和值（KV 缓存）。权重大小相对固定，KV 缓存则随上下文长度和并发序列数增长。能否少切一张卡，取决于这两项加上工作区后是否仍能放进本地显存。</p>
+      <div class="lab">
+        <h3>交互估算｜单卡推理显存需求</h3>
+        <p class="small">默认是一个假设的 700 亿参数、分组查询注意力（GQA）模型，不对应特定实测。按十进制 GB 计算，修改任意输入即可重算。</p>
+        <form id="calculator" autocomplete="off">
+          <div class="fields">
+            <label>总参数量（十亿）<input name="params" type="number" min="0.01" max="100000" step="any" value="70"
+                required></label>
+            <label>权重位宽<select name="weight">
+                <option value="16">16 位</option>
+                <option value="8">8 位</option>
+                <option value="4">4 位</option>
+              </select></label>
+            <label>每条序列词元数<input name="tokens" type="number" min="1" max="10000000" value="131072" required></label>
+            <label>并发序列数<input name="batch" type="number" min="1" max="100000" value="4" required></label>
+            <label>注意力层数<input name="layers" type="number" min="1" max="10000" value="80" required></label>
+            <label>每层 KV 头数<input name="heads" type="number" min="1" max="10000" value="8" required></label>
+            <label>每头维度<input name="dim" type="number" min="1" max="65536" value="128" required></label>
+            <label>KV 位宽<select name="kv">
+                <option value="16">16 位</option>
+                <option value="8">8 位</option>
+              </select></label>
+          </div>
+          <output id="result" aria-live="polite">权重 140.00 GB ＋ KV 171.80 GB ＝ 311.80 GB。432 GB 卡剩余约 120.20 GB；288 GB
+            卡超出约 23.80 GB。</output>
+          <button type="reset" hidden id="reset">恢复默认示例</button>
+        </form>
+        <noscript>
+          <p>脚本未启用，以上展示固定示例。可用下方公式手算。</p>
+        </noscript>
+      </div>
+      <h3>如何复算？</h3>
+      <p><strong>权重字节数</strong> = 总参数个数 × 权重位宽 ÷ 8。<br><strong>KV 字节数</strong> = 2 × 层数 × KV 头数 × 每头维度 × 词元数 × 并发数 × KV
+        位宽 ÷ 8。<br>系数 2 分别对应键和值。默认每条序列的 KV 为 40 GiB，四条共 160 GiB，换算成十进制约为 171.80 GB。</p>
+      <p><strong>估算边界：</strong>假设所有层均保留全长
+        KV，权重全部常驻、序列不共享前缀。未计入量化元数据、激活、显存碎片、运行时和通信工作区。剩余为正只说明两项能放下。滑动窗口、MLA、跨卡分片和训练优化器状态需要另算。</p>
+      <h3>容量够用之后，才轮到带宽与缓存</h3>
+      <p>同一批请求在预填充（Prefill）阶段能并行处理大量输入词元，矩阵复用率通常较高；逐词解码（Decode）在小批量下则常受权重和 KV 读取限制。随着批量增大，权重可在更多序列之间复用，瓶颈也可能转移。</p>
+      <p>CDNA 5 将 L2 分到两个 I/O 裸片，每侧 96 MiB，保持一致性，但本地与远端访问带宽不同。Rubin 的架构文档描述了集中式 L2 和独立 HBM 控制器。两者都应测量实际 HBM
+        读写量与缓存命中率，而不是把所有访存都按标称 HBM 带宽计算。<sup><a href="#s4">[4]</a><a href="#s3">[3]</a></sup></p>
+    </section>
+    <section id="rack">
+      <div class="label">04　/　多 GPU 系统</div>
+      <h2>从单卡到 72 卡：数据经过哪一条链路？</h2>
+      <p>一块 GPU 封装内的裸片互联、同机架 GPU 之间的高速互联（Scale-up）、跨机架网络（Scale-out）是三层不同的路径。即使都以 TB/s 标注，延迟、可用带宽和程序需要执行的同步操作也不同。</p>
+      <table>
+        <caption>以 72 GPU 机架为单位。算力和本地 HBM 带宽按已取整的单卡规格乘以 72，可能与厂商整架标称略有差异，不能当作跨卡通信带宽或实测吞吐量。<sup><a href="#s2">[2]</a><a
+              href="#s8">[8]</a><a href="#s11">[11]</a><a href="#s12">[12]</a></sup></caption>
+        <thead>
+          <tr>
+            <th scope="col">层次</th>
+            <th scope="col">AMD Helios</th>
+            <th scope="col">NVIDIA Vera Rubin NVL72</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">计算平台</th>
+            <td>72 × MI455X，搭配 EPYC Venice CPU</td>
+            <td>72 × Rubin GPU，36 × Vera CPU</td>
+          </tr>
+          <tr>
+            <th scope="row">整架 HBM4 容量</th>
+            <td>约 31 TB</td>
+            <td>约 20.7 TB</td>
+          </tr>
+          <tr>
+            <th scope="row">BF16 稠密峰值之和</th>
+            <td>72 × 5 = 360 PFLOPS</td>
+            <td>72 × 4 = 288 PFLOPS</td>
+          </tr>
+          <tr>
+            <th scope="row">本地 HBM 带宽之和</th>
+            <td>72 × 23.3 = 1,677.6 TB/s</td>
+            <td>72 × 19.2 = 1,382.4 TB/s</td>
+          </tr>
+          <tr>
+            <th scope="row">机架内</th>
+            <td>以太网上的 Ultra Accelerator Link（UALoE），整架汇总最高约 260 TB/s</td>
+            <td>第六代 NVLink 与 NVLink Switch，产品表整架汇总 216 TB/s</td>
+          </tr>
+          <tr>
+            <th scope="row">跨机架</th>
+            <td>Pensando AI 网卡及以太网交换网络</td>
+            <td>ConnectX-9 网卡，可配合 Spectrum-X 以太网方案</td>
+          </tr>
+          <tr>
+            <th scope="row">集合通信库</th>
+            <td>RCCL（ROCm）</td>
+            <td>NCCL（CUDA）</td>
+          </tr>
+        </tbody>
+      </table>
+      <aside><strong>不能把整架当作一张大显卡。</strong> 例如，72 × 432 GB = 31,104
+        GB，这是本地显存容量之和。即使软件能统一寻址，访问另一张卡仍要经过互联。整架链路带宽之和也不等于任意两张卡之间的速度，或一次集合通信可达到的吞吐量。</aside>
+      <h3>两类模型并行，对互联的要求不同</h3>
+      <ol class="steps">
+        <li><strong>张量并行（TP）：</strong>把一个矩阵分到了多张卡上。每层可能要用 All-Reduce 汇总部分结果，或用 Reduce-Scatter
+          分发归约结果。解码时消息较小，反复等待的启动延迟可能比峰值带宽更重要。</li>
+        <li><strong>专家并行（EP）：</strong>MoE 按路由结果把词元发给不同专家，再把结果送回。All-to-All 的耗时会受专家负载倾斜、热点链路和最慢接收方影响。只跑均匀大消息带宽测试容易高估模型表现。
+        </li>
+      </ol>
+      <h3>如何做一次有用的对照实验？</h3>
+      <p>
+        固定模型和总请求数，分别测试单个计算托盘内、跨托盘和跨机架三种放置方式。用相同消息尺寸测试集合通信，再测完整模型。若通信时间上升而端到端时间基本不变，说明部分传输可能已与计算重叠；若两者同步上升，优先检查分片方式、路由与拓扑。
+      </p>
+    </section>
+    <section id="choice">
+      <div class="label">05　/　工程决策</div>
+      <h2>按负载选卡，而不是按峰值排名</h2>
+      <table>
+        <caption>以下是根据架构特点推导的测试建议，不是厂商跑分或跨平台实测结论。</caption>
+        <thead>
+          <tr>
+            <th scope="col">工作负载</th>
+            <th scope="col">先验证的条件</th>
+            <th scope="col">建议记录的指标</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">长上下文推理</th>
+            <td>MI455X 的额外显存是否让模型减少一次跨卡切分，或能容纳更多 KV？</td>
+            <td>峰值显存、首词延迟（TTFT）、每个输出词元耗时（TPOT）及 P99 尾延迟</td>
+          </tr>
+          <tr>
+            <th scope="row">训练与预填充</th>
+            <td>两端先用相同 BF16 设置，再单独评估低精度。确认真实矩阵形状能高效利用计算单元。</td>
+            <td>达到相同目标损失的时间、有效词元/秒、每百万词元耗电量</td>
+          </tr>
+          <tr>
+            <th scope="row">MoE 推理</th>
+            <td>固定专家数、每词元激活专家数和路由分布，区分专家计算与通信等待。</td>
+            <td>All-to-All 延迟、专家负载分布、满足延迟目标的吞吐量</td>
+          </tr>
+          <tr>
+            <th scope="row">双精度科学计算</th>
+            <td>程序以稠密矩阵乘为主，还是稀疏矩阵、网格更新与向量运算为主？能否采用混合精度？</td>
+            <td>达到相同误差阈值的总时间、迭代次数、残差与可重复性</td>
+          </tr>
+        </tbody>
+      </table>
+      <h3>科学计算：原生 FP64 与矩阵模拟必须分开看</h3>
+      <p>标准 Rubin 的 FP64 向量峰值是 <strong>33 TFLOPS</strong>。另一项 <strong>200 TFLOPS</strong> 指用 Tensor Core
+        进行多遍低精度计算来模拟双精度矩阵乘法的峰值，不能用于估算任意双精度代码。MI455X 是面向 AI 的型号，也不能代表 AMD 全部 HPC 产品。<sup><a href="#s1">[1]</a><a
+            href="#s12">[12]</a></sup></p>
+      <p><strong>另列的后续产品：</strong>AMD 已公布面向科学计算的 MI430X，列出 288 TFLOPS 原生 FP64 向量峰值，预计 2027 年供货；NVIDIA 公布的 Rubin HPC 预计
+        2028 年推出。这里仅作路线图参考，不与本文两款 AI GPU 混排，也不把计划当成交付。<sup><a href="#s13">[13]</a><a href="#s14">[14]</a></sup></p>
+      <h3>从 CUDA 迁移到 ROCm，先盘点三类依赖</h3>
+      <ol class="steps">
+        <li><strong>框架与库：</strong>核对 PyTorch、推理框架、驱动和 GPU 的兼容版本。矩阵库可对照 cuBLASLt 与 hipBLASLt；集合通信可对照 NCCL 与
+          RCCL。接口接近不代表支持同样的精度和算法。</li>
+        <li><strong>自定义算子：</strong>列出 CUDA 扩展、内联 PTX、特定架构的矩阵指令及融合注意力内核。先比较数值误差，再检查是否回退到较慢的通用实现。</li>
+        <li><strong>端到端复测：</strong>固定模型版本、量化方式、输入与输出长度分布、并发和延迟目标。预热后重复测试并记录功率、版本及并行配置，比较满足同一质量目标时的成本。</li>
+      </ol>
+      <aside>
+        <strong>最重要的判断：</strong>如果两张卡都能装下同一模型，额外容量不会自动降低延迟；如果额外容量能让一次跨卡通信消失，它的价值可能超过单卡算力差距。先算容量，再测真实算子和通信，最后比较端到端结果。
+      </aside>
+    </section>
+    <section id="sources">
+      <div class="label">06　/　原始资料</div>
+      <h2>官方规格、架构文档与开发者案例</h2>
+      <p>按正文引用编号排列。产品表用于核对具体配置，架构文章用于解释机制，开发者案例中的优化只对给定内核与条件成立。网页会更新，复核时请同时记录产品型号和表格列名。</p>
+      <ol class="refs">
+        <li id="s1"><a href="https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html">AMD｜Instinct
+            MI455X 产品规格</a> · 精度、显存与峰值</li>
+        <li id="s2"><a href="https://www.nvidia.com/en-us/data-center/vera-rubin-nvl72/">NVIDIA｜Vera Rubin NVL72 产品表</a>
+          · 单 GPU、超级芯片与整架三列，注意稀疏脚注</li>
+        <li id="s3"><a
+            href="https://developer.nvidia.com/blog/inside-nvidia-rubin-gpu-architecture-powering-the-era-of-agentic-ai/">NVIDIA
+            Developer｜Rubin GPU 架构详解</a> · 封装、TMA、矩阵计算与注意力</li>
+        <li id="s4"><a
+            href="https://rocm.blogs.amd.com/software-tools-optimization/hipkittens-gemm-ladder/README.html">AMD
+            ROCm｜Helios GPU 矩阵乘法逐步优化</a> · 表 1–3：物理层次、线程组织与缓存</li>
+        <li id="s5"><a
+            href="https://rocm.blogs.amd.com/software-tools-optimization/mi450-asm-fp4-gemm-opt/README.html">AMD
+            ROCm｜MI455X 汇编级 FP4 GEMM 设计</a> · 稠密峰值、TDM 与多播</li>
+        <li id="s6"><a
+            href="https://newsroom.amd.com/news/amd-advances-instinct-mi400-series-ai-scientific-computing/">AMD｜MI400
+            系列产品更新</a> · MI450X 与 MI455X 的定位差异</li>
+        <li id="s7"><a
+            href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html">NVIDIA｜CUDA
+            编程模型</a> · 线程块、Warp 与共享内存</li>
+        <li id="s8"><a href="https://rocm.blogs.amd.com/ecosystems-and-partners/cdna5-helios/README.html">AMD ROCm｜从
+            CDNA 5 到 Helios 机架</a> · 量化、互联和机架组成</li>
+        <li id="s9"><a href="https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html">AMD ROCm｜GPU 硬件规格表</a> · 对照
+          MI355X 的 Wavefront 宽度与 LDS</li>
+        <li id="s10"><a
+            href="https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/">NVIDIA
+            Developer｜Blackwell Ultra 架构</a> · 上一代 Tensor Memory 与矩阵乘法</li>
+        <li id="s11"><a
+            href="https://docs.nvidia.com/reference-architectures/vera-rubin-nvl72-ai-factory/system-hardware">NVIDIA｜Vera
+            Rubin NVL72 系统参考架构</a> · 计算托盘、交换托盘与网络</li>
+        <li id="s12"><a
+            href="https://developer.nvidia.com/blog/inside-the-nvidia-rubin-platform-six-new-chips-one-ai-supercomputer/">NVIDIA
+            Developer｜Vera Rubin 平台六种芯片</a> · 见表 3 的 FP64 模拟说明</li>
+        <li id="s13"><a href="https://www.amd.com/en/products/accelerators/instinct/mi400/mi430x.html">AMD｜Instinct
+            MI430X</a> · 科学计算与原生双精度</li>
+        <li id="s14"><a href="https://blogs.nvidia.com/blog/rubin-hpc/">NVIDIA｜Rubin HPC 发布说明</a> · 未来产品与预计时间</li>
+        <li id="s15"><a
+            href="https://jp.micron.com/content/dam/micron/global/public/products/memory/high-bandwidth-memory/agentic-ai-in-data-centers-and-role-of-hbm-white-paper.pdf#page=4">Micron｜数据中心
+            AI 与 HBM 白皮书</a> · HBM4 单栈位宽、容量及堆栈配置</li>
+        <li id="s16"><a
+            href="https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf">AMD｜CDNA
+            5 指令集手册</a> · 第 7.8 节：VOPD 双发射与操作数限制</li>
+        <li id="s17"><a
+            href="https://lists.llvm.org/pipermail/llvm-commits/Week-of-Mon-20261102/2086253.html">LLVM｜gfx1250
+            双发射指令支持</a> · 编译器如何组合满足条件的向量指令</li>
+      </ol>
+      <p class="small">资料整理日期：2026 年 12 月 21 日。2026 年 12 月 22 日补充峰值算力、显存带宽、WMMA 硬件映射、GEMM 分块算例及 SIMD32
+        向量与矩阵资源分析。范围限于数据中心计算 GPU，不含消费级 Radeon 和 GeForce。正文、样式与估算逻辑均保存在本文件中；只有打开外部资料链接时才需要联网。</p>
+    </section>
+  </main>
+  <footer><span>AMD CDNA 5 / NVIDIA Rubin　·　中文技术资料</span><a href="#top">返回顶部 ↑</a></footer>
+  <script>
+    const form = document.getElementById('calculator');
+    const result = document.getElementById('result');
+    function calculate() {
+      if (!form.checkValidity()) { result.textContent = '请为各项输入有效的正数，词元、并发、层数、头数和维度须为整数。'; return; }
+      const value = name => Number(form.elements.namedItem(name).value);
+      const weights = value('params') * value('weight') / 8;
+      const cache = 2 * value('layers') * value('heads') * value('dim') * value('tokens') * value('batch') * value('kv') / 8 / 1e9;
+      const total = weights + cache;
+      const balance = cap => `${cap} GB 卡${total > cap ? '超出' : '剩余'}约 ${Math.abs(cap - total).toFixed(2)} GB`;
+      result.textContent = `权重 ${weights.toFixed(2)} GB ＋ KV ${cache.toFixed(2)} GB ＝ ${total.toFixed(2)} GB。${balance(432)}；${balance(288)}。`;
+    }
+    form.addEventListener('input', calculate);
+    form.addEventListener('submit', e => { e.preventDefault(); calculate() });
+    form.addEventListener('reset', () => setTimeout(calculate, 0));
+    document.getElementById('reset').hidden = false;
+    const printButton = document.getElementById('print');
+    printButton.hidden = false; printButton.addEventListener('click', () => window.print());
+    calculate();
+  </script>
 </body>
+
 </html>
