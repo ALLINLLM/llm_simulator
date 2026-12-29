@@ -1,9 +1,8 @@
 # tests/test_io.py
-from pathlib import Path
 from dataclasses import dataclass, field
-from llmsim.util.io import (
-    load_yaml, dump_yaml, dump_json, dataclass_dict, pkg_config_path,
-    format_gb, load_yaml_merge,
+from llmsim.util import (
+    load_yaml, dump_yaml, dump_json, dataclass_dict, load_resource_yaml,
+    format_gb,
 )
 
 @dataclass
@@ -16,9 +15,11 @@ class Outer:
     inner: Inner = field(default_factory=Inner)
     items: list = field(default_factory=lambda: [1, 2])
 
-def test_pkg_config_path():
-    p = pkg_config_path("gpu_backends.yaml")
-    assert p.exists() and p.suffix == ".yaml"
+def test_package_calibration_resources_are_distinct():
+    hardware = load_resource_yaml('llmsim.backends', 'calibration.yaml')
+    policy = load_resource_yaml('llmsim.config', 'calibration.yaml')
+    assert hardware.keys().isdisjoint(policy)
+    assert hardware['link_latency_us'] == 2 and policy['pp']['util_penalty'] == 0.9
 
 def test_yaml_roundtrip(tmp_path):
     f = tmp_path / "a.yaml"
@@ -29,11 +30,6 @@ def test_json_roundtrip(tmp_path):
     f = tmp_path / "b.json"
     dump_json({"k": 2}, f)
     assert load_yaml(f) == {"k": 2}
-
-def test_yaml_merge(tmp_path):
-    a = tmp_path / "a.yaml"; b = tmp_path / "b.yaml"
-    dump_yaml({"gpu": "a", "x": 1}, a); dump_yaml({"gpu": "b", "y": 2}, b)
-    assert load_yaml_merge(a, b) == {"gpu": "b", "x": 1, "y": 2}
 
 def test_dataclass_dict():
     assert dataclass_dict(Outer()) == {"name": "x", "inner": {"a": 1}, "items": [1, 2]}

@@ -1,5 +1,7 @@
 # llmsim：FP8 混合精度权重统计与 DeepSeek 非标准架构支持 — 设计文档
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 日期：2026-11-29
 状态：设计中（用户已确认第 1–3 节及逐项精算口径）
 

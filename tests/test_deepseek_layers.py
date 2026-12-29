@@ -2,9 +2,11 @@
 import pytest
 
 from helpers import build_graph, make_profile, spec_stats
-from llmsim.graph.infershape import infer_shapes
+from llmsim.config import FrameworkConfig
+from llmsim.model.execution import infer_shapes
+from llmsim.model.models import get_profile
 from llmsim.model.metadata import extract_model_meta
-from llmsim.model.registry import _layer_registry
+from llmsim.model.structure.registry import _layer_registry
 
 V3 = {
     "architectures": ["DeepseekV3ForCausalLM"], "model_type": "deepseek_v3",
@@ -124,3 +126,107 @@ def test_mla_absorb_kv_path():
     assert len(absorbs) == 4
     issues = infer_shapes(g, batch=2, seq=16)
     assert [i for i in issues if i.level == "error"] == []
+
+
+@pytest.mark.parametrize('framework,tp,pcp,dcp,heads,rows,decode_heads', [
+    ('sglang', 4, 2, 1, 64, 9, 64),
+    ('sglang', 4, 4, 1, 128, 5, 128),
+    ('vllm', 1, 4, 1, 128, 6, 128),
+    ('vllm', 4, 2, 8, 32, 10, 128),
+    ('vllm', 8, 1, 4, 16, 17, 64),
+])
+def test_cp_mla_projection_storage_and_execution(framework, tp, pcp, dcp, heads, rows, decode_heads):
+    fw = FrameworkConfig(framework=framework, tp_size=tp, pcp_size=pcp, dcp_size=dcp)
+    g = get_profile(V32)(extract_model_meta(V32), fw).graph
+    for prefill, length, q, local_heads in [(True, 17, rows, heads), (False, 1, 1, decode_heads)]:
+        view = g.for_phase(prefill=prefill)
+        assert not infer_shapes(view, batch=2, seq=length)
+        assert view.tensor('x_pos').shape == [2, q]
+        assert view.tensor('x_pre_l0').shape == [2, q, 7168]
+        assert view.tensor('w_q_a_l0').shape == [1536, 7168]
+        assert view.tensor('w_kv_a_l0').shape == [576, 7168]
+        assert view.tensor('w_q_b_l0').shape == [heads * 192, 1536]
+        assert view.tensor('w_q_b_l0_scale').shape == [heads * 192 // 128, 12]
+        assert view.tensor('w_qn_absorbk_l0').shape == [heads, 512, 128]
+        assert view.tensor('w_qn_absorbv_l0').shape == [heads, 128, 512]
+        assert view.tensor('w_o_l0').shape == [7168, heads * 128]
+        assert view.tensor('ctx_3d_l0').shape == [2, q, heads * 128]
+        assert view.tensor('attn_out_l0').shape == [2, q, 7168]
+        assert view.tensor('w_gateup_l0').shape == [36864 // tp, 7168]
+        assert view.tensor('x_post_l0').shape[1] == (length if framework == 'sglang' else q)
+        attn = next(o for o in view.operators if o.kernel == 'attention')
+        assert attn.attrs['projection_num_heads'] == heads
+        assert view.tensor(attn.inputs[0]).shape == [2, q, local_heads * 576]
+        assert view.tensor(attn.inputs[1]).shape == [2, length, 576]
+        reduces = [op.attrs['world_size'] for op in view.operators
+                   if op.kernel == 'allreduce' and op.outputs == ['attn_out_l0']]
+        assert reduces == ([128 // heads] if heads < 128 else [])
+
+
+@pytest.mark.parametrize('batch,seq,dp', [(1, 1, 1), (3, 1, 4), (2, 17, 1), (1, 64, 4)])
+def test_ep_preserves_token_layout_and_counts_only_routed_pairs(batch, seq, dp):
+    fw = FrameworkConfig(tp_size=8, ep_size=8, dp_size=dp)
+    g = get_profile(V3)(extract_model_meta(V3), fw).graph.for_phase(prefill=seq > 1)
+    assert not infer_shapes(g, batch=batch, seq=seq)
+    ops = {op.op_type: op for op in g.operators}
+    assert g.tensor(ops['combine'].outputs[0]).shape == [batch, seq, 9, 7168]
+    # 路由 8 + 共享 1；同一副本内摊给 8 个 EP rank，不能因其他 DP 副本增加。
+    pairs = batch * seq * 9 / 8
+    for kind, width in [('moe_gateup', 4096), ('moe_down', 2048)]:
+        op = ops[kind]
+        shapes = [g.tensor(i).shape for i in op.inputs]
+        assert op.infer_flops(shapes) == pytest.approx(2 * pairs * 7168 * width)
+
+
+def test_cp_v4_grouped_output_and_ep_padding():
+    fw = FrameworkConfig(framework='sglang', tp_size=4, pcp_size=2, ep_size=4)
+    g = get_profile(V4)(extract_model_meta(V4), fw).graph
+    assert not infer_shapes(g, batch=2, seq=17)
+    assert g.tensor('grouped_o_a_sliding_attention.weight').shape == [8, 1024, 4096]
+    assert g.tensor('o_proj_sliding_attention.weight').shape == [7168, 8192]
+    assert not any(op.op_type == 'ffn_input_layout' for op in g.operators)
+    dispatch = next(op for op in g.operators if op.kernel == 'dispatch')
+    combine = next(op for op in g.operators if op.kernel == 'combine')
+    assert g.tensor(dispatch.outputs[0]).shape == [63, 7168]  # 2 × 9 × 7 / (EP/PCP)
+    assert g.tensor(combine.outputs[0]).shape[:2] == [2, 9]
+    serial = spec_stats(extract_model_meta(V4))
+    assert g.spec.weight_stats.total_params == serial.total_params
+    assert g.spec.weight_stats.active_excl_embed == serial.active_excl_embed
+    gate = next(op for op in g.operators if op.op_type == 'moe_gateup')
+    # PCP 已将查询切到 9 行，此时 EP 内还有 4/2 个副本，不能再除以 4。
+    shapes = [g.tensor(i).shape for i in gate.inputs]
+    assert gate.infer_flops(shapes) == pytest.approx(2 * (2 * 9 * 7 / 2) * 7168 * 6144)
+    router = next(op for op in g.operators if op.op_type == 'hash_moe_router')
+    assert g.tensor(router.inputs[1]).shape == [2, 9]
+    with pytest.raises(ValueError, match='Attention TP'):
+        g.for_phase(prefill=False, parallel=FrameworkConfig(tp_size=4).parallel)
+
+
+@pytest.mark.parametrize('expand', [False, True])
+def test_shared_ep_reinference_and_phase_isolation(expand):
+    cfg = dict(V3, num_hidden_layers=2, first_k_dense_replace=0, num_nextn_predict_layers=0)
+    fw = FrameworkConfig(tp_size=2, dp_size=4, ep_size=8)
+    g = get_profile(cfg)(extract_model_meta(cfg), fw, expand).graph
+    assert not infer_shapes(g, batch=2, seq=4)
+    dec = g.for_phase(prefill=False)
+    for total in (5, 8, 6):
+        assert not infer_shapes(dec, batch=2, seq=1, pool_batch=total)
+        for op in dec.operators:
+            if op.op_type not in ('moe_gateup', 'moe_down'):
+                continue
+            assert not {'dp_size', 'ep_size', 'token_replicas'} & op.attrs.keys()
+            assert op.attrs['effective_pairs'] == total * 9 / 8
+            assert dec.tensor(op.inputs[0]).shape[0] == (total * 9 + 7) // 8
+    assert next(op for op in g.operators if op.kernel == 'dispatch').attrs['effective_pairs'] == 36
+    with pytest.raises(ValueError, match='pool_batch'):
+        infer_shapes(dec, batch=2, seq=1, pool_batch=9)
+
+
+def test_shared_ep_prefill_uses_local_pcp_rows_once():
+    fw = FrameworkConfig(framework='sglang', tp_size=4, pcp_size=2, dp_size=2, ep_size=8)
+    g = get_profile(V3)(extract_model_meta(V3), fw).graph
+    assert not infer_shapes(g, batch=2, seq=16, pool_batch=3)
+    dispatch = next(op for op in g.operators if op.kernel == 'dispatch')
+    assert dispatch.attrs['effective_pairs'] == 3 * 16 * 9 / 8
+    combine = next(op for op in g.operators if op.kernel == 'combine')
+    assert g.tensor(combine.outputs[0]).shape == [2, 8, 9, 7168]

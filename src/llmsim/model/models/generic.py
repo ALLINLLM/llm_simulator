@@ -6,14 +6,15 @@ embed → decode layers → norm + lm_head 的标准 transformer spec；
 """
 from __future__ import annotations
 
-from ...comm.quant import DTYPE_BYTES
+from ..metadata.dtypes import DTYPE_BYTES
 from ..layers import (
-    DecodeLayerSpec, LayerSpec, NormLayer, ParallelLmLayer, ParallelSpec,
-    VocabEmbeddingLayer, WeightSpec, _KernelLayer, _stream,
+    DecodeLayerSpec, LayerSpec, NormLayer, ParallelLmLayer,
+    VocabEmbeddingLayer, WeightSpec,
 )
-from ..layers.base_layer import _layer_registry
-from ..metadata import ModelMeta
-from ..modelspec import ModelSpec
+from ..layers.core import _KernelLayer, _stream
+from ..structure.registry import _layer_registry
+from ..metadata.attributes import ModelMeta
+from ..structure.spec import ModelSpec
 from .base import ArchProfile
 
 
@@ -30,10 +31,10 @@ class GenericProfile(ArchProfile):
     def kv_bytes_per_token(self, meta, dt: str, tp: int, pp: int = 1) -> float:
         """标准 GQA KV 公式：每层 2（K+V）× nkv/tp × head_dim 字节/token。
 
-        KV 头按 TP 切分（每 rank 只存 nkv/tp 个头），PP 只在持有 stage
-        计一次，故除以 pp。
+        KV 头按 TP 切分；当 TP 多于 KV 头时按组复制，每 rank 至少一个头。
+        PP 只在持有该层的 stage 计一次，故除以 pp。
         """
-        nkv = meta.num_key_value_heads // tp
+        nkv = max(1, meta.num_key_value_heads // tp)  # TP 超过 KV 头数时复制
         return 2.0 * meta.num_hidden_layers * nkv * meta.head_dim * DTYPE_BYTES[dt] / max(pp, 1)
 
     def generic_model_spec(self, meta: ModelMeta, framework_config: "FrameworkConfig", expand: bool) -> ModelSpec:

@@ -1,9 +1,9 @@
 from helpers import make_profile, spec_stats
-from llmsim.comm.quant import DTYPE_BYTES
+from llmsim.model.metadata import DTYPE_BYTES
 from llmsim.model.layers import WeightSpec
 from llmsim.model.metadata import extract_model_meta
-from llmsim.model.modelspec import dump_spec_json, layer_dtype_summary
-from llmsim.model.stats import WeightStats
+from llmsim.model.structure import dump_spec_json, layer_dtype_summary
+from llmsim.model.statistics import WeightStats
 
 CFG = {
     "architectures": ["DeepseekV3ForCausalLM"], "model_type": "deepseek_v3",

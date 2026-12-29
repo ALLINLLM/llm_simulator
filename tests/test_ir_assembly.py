@@ -1,7 +1,7 @@
 from helpers import build_graph
-from llmsim.graph import Graph
-from llmsim.model.modelspec import ModelSpec
-from llmsim.graph.infershape import infer_shapes
+from llmsim.model.structure import Graph
+from llmsim.model.structure import ModelSpec
+from llmsim.model.execution import infer_shapes
 from llmsim.model.metadata import extract_model_meta
 
 def meta():

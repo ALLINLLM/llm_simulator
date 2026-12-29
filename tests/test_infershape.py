@@ -1,7 +1,6 @@
 from helpers import build_graph
-from llmsim.graph.infershape import (
-    compute_flops_graph, infer_shapes, memory_traffic_graph, run_validation,
-)
+from llmsim.model.statistics import compute_flops_graph, memory_traffic_graph
+from llmsim.model.execution import infer_shapes, run_validation
 from llmsim.model.metadata import ModelMeta, extract_model_meta
 
 
@@ -51,6 +50,71 @@ def test_dense_tp2_split():
     assert attn.attrs["num_kv_heads"] == 2         # 4 // tp
     ar = next(o for o in g.operators if o.op_type == "allreduce" and "o_proj" in o.name)
     assert ar.attrs["world_size"] == 2
+
+
+def test_prefill_decode_graph_views_do_not_resplit_weights():
+    from llmsim.config import FrameworkConfig
+    from llmsim.graph.dump import graph_to_dict
+    from llmsim.model.statistics import graph_flops_by_kind
+    from llmsim.model.models.generic import GenericProfile
+    from llmsim.model.statistics import ModelWork
+    from llmsim.model.statistics import operator_stats
+
+    m = meta()
+    m.num_key_value_heads = 1
+    for expand in (False, True):
+        g = GenericProfile(m, FrameworkConfig(tp_size=4, dcp_size=4), expand).graph
+        assert not infer_shapes(g, batch=1, seq=17)
+        original = graph_to_dict(g)
+        dec = g.for_phase(prefill=False)
+        assert not infer_shapes(dec, batch=1, seq=1)
+        assert graph_to_dict(dec)['phase'] == 'decode'
+        for graph, heads, length in [(g, 2, 17), (dec, 8, 1)]:
+            attn = next(op for op in graph.operators if op.kernel == 'attention')
+            proj = next(op for op in graph.operators if op.op_type == 'o_proj')
+            assert attn.attrs['num_heads'] == heads
+            assert attn.attrs['prefill_num_heads'] == 2
+            assert attn.attrs['decode_num_heads'] == 8
+            assert attn.attrs['num_kv_heads'] == 1
+            assert graph.tensor(attn.inputs[0]).shape == [1, length, heads * 16]
+            assert graph.tensor(attn.outputs[0]).shape == [1, length, heads * 16]
+            assert graph.tensor(proj.inputs[0]).shape == [1, length, 2 * 16]
+        assert graph_flops_by_kind(g, tokens=17)['attention'] == 4 * 17 * 17 * 2 * 16
+        expected = 4 * 33 * 8 * 16  # ceil(129 / 4) 个本地 KV；Decode 不得再次乘扩头系数
+        for graph in (g, dec):
+            assert graph_flops_by_kind(graph, kv_len=129)['attention'] == expected
+        assert not infer_shapes(dec, batch=1, seq=1, kv_len=129)
+        assert ModelWork.aggregate(operator_stats(dec)).attention_flops == expected
+        assert memory_traffic_graph(g, kv_len=129) > memory_traffic_graph(g, kv_len=1)
+        restored = dec.for_phase(prefill=True)
+        assert not infer_shapes(restored, batch=1, seq=17)
+        assert graph_to_dict(restored) == graph_to_dict(g) == original
+
+
+def test_sglang_attention_tp_and_odd_prefill_restore():
+    from llmsim.config import FrameworkConfig
+    from llmsim.model.statistics import graph_flops_by_kind
+    from llmsim.model.models.generic import GenericProfile
+
+    fw = FrameworkConfig(framework='sglang', tp_size=4, pcp_size=2)
+    g = GenericProfile(meta(), fw).graph
+    assert not infer_shapes(g, batch=2, seq=17)
+    attn = next(op for op in g.operators if op.kernel == 'attention')
+    assert attn.attrs['num_heads'] == 4 and attn.attrs['num_kv_heads'] == 2
+    assert g.tensor(attn.inputs[0]).shape == [2, 9, 4 * 16]
+    assert g.tensor(attn.inputs[1]).shape == [2, 17, 2 * 16]
+    assert g.tensor(attn.outputs[0]).shape == [2, 9, 4 * 16]
+    assert attn.attrs['projection_num_heads'] == 4
+    assert g.tensor('qkv').shape == [2, 9, (4 + 2 * 2) * 16]
+    assert g.tensor('layer0_qkv.weight').shape == [128, 128]
+    assert g.tensor('ctx').shape == [2, 9, 4 * 16]
+    assert g.tensor('layer0_o.weight').shape == [128, 64]
+    assert g.tensor('attn_out').shape == [2, 9, 128]
+    assert g.tensor('x_post').shape == [2, 17, 128]
+    assert g.tensor('y_mlp').shape == [2, 9, 128]
+    assert g.tensor('y_n_full').shape == [2, 17, 128]
+    assert not any(o.op_type == 'attention_input_layout' for o in g.operators)
+    assert graph_flops_by_kind(g, tokens=17)['attention'] == 4 * 2 * 9 * 17 * 4 * 16
 
 
 def test_validation_catches_bad_input():

@@ -1,3 +1,5 @@
+> 需求原文记录。需求 39–41 的使用入口：[硬件后端](feature/backend/README.md) · [场景与校准](feature/config/README.md) · [专题索引](feature/README.md) · [对外培训](training/README.md)。
+
 1、基于vllm｜sglang框架分析模型的部署，建立一个模型的建模分析，支持不同的并发方式，和框架的优化方式如chunk prefill
 2、支持不同的GPU后端配置设置不同的算力和带宽（枚举例子910B，H20，H200， B200），支持配置cpu的调度开销；
 3、支持指定model path,如未查询到，通过指定hugging face或者modelscope直接联网下载，不用全部下载，只需要下载模型配置config.json；
@@ -35,3 +37,51 @@
 
 28、在现有的基础上增加一个baseArchProfile，支持通用的model评估，不需要再进行模型结构搭建；
 29、修复并行策略tp， pp, sp, cp(pcp,dcp), ep，dp并行方式，嵌入到layer类中，进行权重切分，和在对应layer类中插入对应的通信算子(allreduce, allgather,send,receiv,dispatch,combind,reducescatter)，并且把所有的通信算子集中到communication_operator.py文件中管理；
+
+
+# gpt-6.3-astra
+30、第二个任务：完成上一个任务后评估修改当开启chunk prefill后pp并行优化中多流水重叠后的性能计算表达整理；第三个任务：prefill和decode分两个阶段进行分析，可以分别制定不同输入并发数和输入句长；第四个任务：做一个自动搜索推荐部署配置功能模块，当制定max_ttft, max_tpot, promts长度时，可以在指定ranks(world_size范围内)搜索出prefill和decode在分离部署或者非分离部署下最少的rank部署方案，和最优的ttft或tpot或tps等多个维度（推理性能指标）部署方案，如果PD分离的场景还需要给出最有的分离部署PD实例的配比，及其配比规则；
+31、量化模型中权重部分的scale部分dtype错误的，当前是weight是一样的，fp8量化下，scale的dtype应该是fp32；
+32、excel中的计费精度是表示什么和输入输出的dtype有什么区别；
+33、把sp并行模块支持嵌入到模型层，不要放到profile；
+
+
+
+需求 34：CP 并行模块完整嵌入模型层（P0）
+        移除独立于 Graph 的 Transfer 通信计划。
+        将 14 种 PCP/DCP 通信操作转换为正式的模型算子。
+        引入执行上下文 ExecutionContext。
+        统一 Attention、KV Cache、Indexer 的运行时 Shape 推导。
+        移除 Profile 中的通信 Anchor 匹配和临时 Shape 修改。
+        统一 Graph 和 Profile 通信次数、流量统计。
+需求 35：统一 Operator 数学计算与访存语义（P1）
+        将 RMSNorm、LayerNorm、SiLU、GELU、RoPE、Quant 等计算公式下沉到对应算子。
+        统一 Embedding 访存计算。
+        移除 Profile 对 infer_flops() 和 infer_memory() 的直接覆盖。
+        将 MoE 专家负载计算触发下沉到 Router/Dispatch。
+需求 36：统一并行布局与显存估算（P1）
+        SP 激活显存根据实际模型布局计算。
+        统一 PCP/DCP 的 KV Cache 切分接口。
+        修复未发生 SP 切分却减少激活显存的问题。
+        为后续 Tensor 生命周期显存峰值建模预留接口。
+需求 37：统一模型并行合法性校验（P1）
+        移除 Search 内部架构专用判断。
+        由模型 Profile 提供统一并行合法性接口。
+        保证 Analyze、Profile、Search 共用同一套模型约束。
+
+38、建议后续进一步优化的地方：主要是模块内部的粒度问题。
+        优先级	模块	后续建议
+        P1	base_layer.py	接近 950 行，可进一步拆分 Linear、Attention、MoE、Embedding 和通用 Decoder 模板
+        P1	deepseek_layers.py	按 MLA、Indexer、V4 Sparse、mHC 拆分层实现
+        P2	search.py	后续按候选生成、约束过滤、目标排序拆分
+        P2	stats.py	与 statistics.py 命名过于接近，可进一步明确为权重统计模块
+
+39、调整/home/pearson/workspace/llm_simulator/src/llmsim/backends和/home/pearson/workspace/llm_simulator/src/llmsim/config两个目录的内容，把和硬件相关的配置和设置统一归纳到/home/pearson/workspace/llm_simulator/src/llmsim/backends，把非硬件关联的配置设置放到/home/pearson/workspace/llm_simulator/src/llmsim/config；
+40、更新所有的项目文档；
+41、准备一份项目的介绍和使用文档，用来对外培训和介绍推广，描述其使用优势，整理放到/home/pearson/workspace/llm_simulator/docs/training，最好多加一些原理和枚举一下例子；
+
+
+
+文本任务：
+1、整理一下当前项目内容，./llm_simulator/README.md检查是否有需要更新和补充的内容，把文档进行更新；
+2、分别把模型，算子，layer，并行，自动部署搜索，profile，不同的后端平台(NIVDIA GPU, AMD GPU, ASCEND NPU)整理成相关的介绍使用文档，存放到./llm_simulator/docs/feature目录中并按类管理

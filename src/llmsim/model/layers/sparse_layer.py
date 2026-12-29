@@ -3,7 +3,7 @@
 输出 topk value/indices 追加到 AttentionLayer(sparse_attn) 的输入，由注意力
 按索引只读取被选中的 KV——这是 V32/V4 稀疏注意力节省 KV 访存量的建模入口。
 """
-from .base_layer import _KernelLayer
+from .core import _KernelLayer
 
 def sparse_layer(meta, suffix, t, in_pre, indexer_attrs=None):
     """indexer 打分：q/kv/weight 经 mqa_logists 出 MQA 形式 logits（单 KV

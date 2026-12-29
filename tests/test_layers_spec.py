@@ -15,14 +15,15 @@
 """
 import pytest
 
+from llmsim.model.structure import ModelSpec
 from llmsim.model.layers import (
     WeightSpec, ParallelSpec, ReplicateLinearLayer, ColumnParallelLinearLayer,
     RowParallelLinearLayer, VocabEmbeddingLayer, ParallelLmLayer,
     NormLayer, RopeLayer, AttentionLayer, MixtureOfExpertsLayer,
-    DecodeLayerSpec, ModelSpec,
+    DecodeLayerSpec,
 )
-from llmsim.model.operators import _ops_dtype_for
-from llmsim.config.config import ParallelConfig
+from llmsim.model.operators.base_operator import _ops_dtype_for
+from llmsim.model.structure import ParallelConfig
 
 
 @pytest.mark.parametrize("layer,kernels,maps_to,op_types", [

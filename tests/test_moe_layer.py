@@ -1,7 +1,7 @@
 # tests/test_moe_layer.py
 import pytest
 
-from llmsim.model.layers.base_layer import MixtureOfExpertsLayer, WeightSpec
+from llmsim.model.layers import MixtureOfExpertsLayer, WeightSpec
 from llmsim.model.metadata import extract_model_meta
 
 
@@ -64,11 +64,11 @@ def test_op_specs_selects_experts_first():
 
 def test_scale_bound_on_weights_with_quant():
     """R25：scale 随 weight 管理（WeightSpec.scale_dims），由层绑定。"""
-    from llmsim.comm.quant import QuantSpec
+    from llmsim.model.metadata import QuantSpec
     lay = layer(quant=QuantSpec(method="fp8", block=(128, 128), scale_bytes=1.0))
     w13, w2 = lay.weight
-    assert w13.scale_dims == [8, 1, 1] and w13.scale_dtype == "fp8"
-    assert w2.scale_dims == [8, 1, 1]
+    assert w13.scale_dims == w2.scale_dims == [8, 1, 1]
+    assert w13.scale_dtype == w2.scale_dtype == "fp32"
 
 
 def test_matmul_topk_flops():
@@ -88,7 +88,7 @@ def test_generic_moe_builder_graph_infers_clean():
         "num_local_experts": 8, "num_experts_per_tok": 2, "moe_intermediate_size": 32,
     })
     g = build_graph(meta, tp_size=2)
-    from llmsim.graph.infershape import infer_shapes
+    from llmsim.model.execution import infer_shapes
     issues = infer_shapes(g, batch=2, seq=16)
     assert [i for i in issues if i.level == "error"] == []
     types = [o.op_type for o in g.operators]

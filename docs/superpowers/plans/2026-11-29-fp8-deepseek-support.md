@@ -1,5 +1,7 @@
 # FP8 DeepSeek Support Implementation Plan
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add mixed-precision FP8 weight accounting and full DeepSeek V3/R1, V3.2, V4 architecture support (param stats, graph construction, infershape, memory/report) to llmsim.

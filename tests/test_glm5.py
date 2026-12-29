@@ -1,7 +1,7 @@
 import pytest
 
 from helpers import make_profile, spec_stats
-from llmsim.graph.infershape import infer_shapes
+from llmsim.model.execution import infer_shapes
 from llmsim.model.metadata import extract_model_meta
 from llmsim.model.models import get_profile
 

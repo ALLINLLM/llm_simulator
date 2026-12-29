@@ -1,5 +1,7 @@
 # llmsim：基于 vLLM/sglang 的大模型部署建模分析工具 — 设计文档
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 日期：2026-11-26
 状态：已由用户确认（2026-11-26）
 

@@ -2,10 +2,11 @@
 # 指向本地 mock 模型目录（仅 config.json），无需联网。
 # GQA 注意力 + MoE FFN（160 experts top-8）+ MTP dense 块，glm5 路由 GLMProfile。
 model: "examples/models/glm5.2"
-backend: h200
+hardware:
+  backend: h200
 framework:
   name: vllm
-  tp_size: 8
+  parallel: {tp_size: 8}
   quant: fp8
   batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
 infer: {input_tokens: 2048, output_tokens: 512}

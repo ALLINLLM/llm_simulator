@@ -1,6 +1,6 @@
-from llmsim.graph import Graph, TensorSpec
+from llmsim.model.structure import Graph, TensorSpec
 from llmsim.model.operators import OperatorSpec, create_operator
-from llmsim.model.modelspec import ModelSpec
+from llmsim.model.structure import ModelSpec
 from llmsim.model.layers import VocabEmbeddingLayer, WeightSpec
 from llmsim.model.metadata import ModelMeta
 
@@ -29,7 +29,7 @@ def test_graph_ops():
     assert g.operators == g.spec.operators
     assert g.operators[0].op_type == "embedding"
     assert g.operators[0].layer == "embed"
-    assert g.topo_operators()[0].op_type == "embedding"
+    assert g.operators[0].op_type == "embedding"
 
 def test_operator_spec_rename():
     # graph.Operator 是以 ops_dtype 分类的 ABC（Task 2/3）的旧别名，已删除；

@@ -9,14 +9,18 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
-from .ir import Graph
-from llmsim.util.io import dataclass_dict, dump_json as _dump_json
+from ..model.structure import Graph, dump_spec_json
+from ..model.statistics import operator_stats
+from llmsim.util import dataclass_dict, dump_json as _dump_json
 
 
 def graph_to_dict(graph: Graph, issues=None) -> dict:
     """Graph → 可序列化 dict：model 元信息 + 算子/张量（含 shape、dtype、
     producer/consumers）+ 结构核查 issues，是 graph.json 的唯一内容来源。"""
     ops = []
+    # 未推图或推图失败时仍能导出结构，不能把缺失统计写成零。
+    step = graph.spec.step
+    stats = operator_stats(graph) if step and not issues else None
     for op in graph.operators:
         ops.append({
             "name": op.name,
@@ -29,6 +33,10 @@ def graph_to_dict(graph: Graph, issues=None) -> dict:
             "layer": op.layer,
             "certainty": op.certainty,
         })
+        if stats is not None:
+            work = next(stats)
+            ops[-1]['work'] = dict(calls=work.calls, flops=work.flops, hbm=work.hbm,
+                                   wire=work.wire, accounted_wire=work.accounted_wire)
     tensors = {name: {"shape": list(t.shape), "dtype": t.dtype,
                       "size_kb": t.size_kb, "producer": t.producer,
                       "consumers": list(t.consumers)}
@@ -36,6 +44,8 @@ def graph_to_dict(graph: Graph, issues=None) -> dict:
     return {
         "model": dataclass_dict(graph.meta),
         "tp_size": graph.tp_size,
+        "execution": dataclass_dict(step),
+        "phase": "prefill" if graph.prefill else "decode",
         "expanded": graph.expanded,
         "num_layers": graph.num_layers,
         "certainty": graph.certainty,
@@ -53,7 +63,6 @@ def dump_json(graph: Graph, out_dir, issues=None) -> Path:
 def write_spec(outdir, graph: Graph, hardware=None, sampling=None, parallel=None) -> Path:
     """dump model.json：按 Graph → ModelSpec → DecodeLayerSpec 三层层级输出，
     附 parallel/hardware/sampling 配置快照。"""
-    from ..model.modelspec import dump_spec_json
     return _dump_json(dump_spec_json(graph.spec, parallel=parallel, hardware=hardware,
                                      sampling=sampling, num_layers=graph.num_layers),
                       Path(outdir) / "model.json")

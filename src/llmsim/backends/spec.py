@@ -6,6 +6,7 @@ GPUSpec 描述单卡算力/带宽/显存，CpuOverheadSpec 描述调度器 CPU �
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import isfinite
 
 
 @dataclass
@@ -17,7 +18,7 @@ class GPUSpec:
     """
     name: str
     tflops_bf16: float
-    tflops_fp16: float
+    tflops_fp16: float = 0.0
     # fp8 峰值 = bf16 峰值 × tflops_fp8_mult（主流卡约 2×）
     tflops_fp8_mult: float = 2.0
     # int8/int4 峰值 = bf16 峰值 × tflops_int8_mult
@@ -47,11 +48,17 @@ class GPUSpec:
 @dataclass
 class CpuOverheadSpec:
     """CPU 侧开销参数：每调度步固定成本与每 token CPU 处理成本，用于 GPU-bound/CPU-bound 判定。"""
-    num_sched_cores: int = 8
+    num_sched_cores: int
     # 每个调度步的固定 CPU 成本（微秒）
-    sched_cost_us_per_step: float = 50.0
+    sched_cost_us_per_step: float
     # 每 token 的 CPU 处理成本（微秒）
-    us_per_token_cpu: float = 1.0
+    us_per_token_cpu: float
+
+    def __post_init__(self):
+        if self.num_sched_cores < 1:
+            raise ValueError('num_sched_cores 必须为正数')
+        if not all(isfinite(v) and v >= 0 for v in (self.sched_cost_us_per_step, self.us_per_token_cpu)):
+            raise ValueError('CPU 调度开销必须为非负有限值')
 
     def sched_step_seconds(self) -> float:
         return self.sched_cost_us_per_step / 1e6

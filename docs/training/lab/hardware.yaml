@@ -1,0 +1,3 @@
+# 有意只改变 HBM 利用率（内置为 0.80），观察两个阶段的敏感度。
+hbm_utilization: 0.40
+per_backend: {Lab Card: 0.60}

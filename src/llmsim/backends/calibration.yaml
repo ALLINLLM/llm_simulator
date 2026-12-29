@@ -1,0 +1,6 @@
+# 设备有效算力、显存与互联；per_backend 使用设备显示名，如 NVIDIA H200。
+compute_utilization: 0.6
+per_backend: {}
+hbm_utilization: 0.8
+link_utilization: 0.75
+link_latency_us: 2.0

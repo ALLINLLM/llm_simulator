@@ -1,8 +1,9 @@
+from llmsim.model.structure import ModelSpec
 from llmsim.model.layers import (
-    DecodeLayerSpec, ModelSpec, WeightSpec, ParallelSpec, BaseLinearLayer,
+    DecodeLayerSpec, WeightSpec, ParallelSpec, BaseLinearLayer,
     ReplicateLinearLayer, NormLayer,
 )
-from llmsim.model.layers.base_layer import VocabEmbeddingLayer
+from llmsim.model.layers import VocabEmbeddingLayer
 
 
 def _mini_spec() -> ModelSpec:

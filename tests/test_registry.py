@@ -1,5 +1,5 @@
 # tests/test_registry.py
-from llmsim.model.registry import (
+from llmsim.model.structure.registry import (
     LayerRegistry, LayerEntry, ModelRegistry, register_layer, register_model,
     _layer_registry, _model_registry,
 )
@@ -70,8 +70,8 @@ def test_default_model_registry_has_entries():
 
 
 def test_unknown_op_type_falls_back_to_io_graceful():
-    from llmsim.model.layers.base_layer import _KernelLayer
-    from llmsim.graph.infershape import infer_shapes
+    from llmsim.model.layers.core import _KernelLayer
+    from llmsim.model.execution import infer_shapes
     g = build_graph(_meta())
     g.spec.lm_head.append(_KernelLayer("mystery", "no_such_op", ["x_embed"], ["zzz"]))
     issues = infer_shapes(g)
@@ -82,8 +82,8 @@ def test_unknown_op_type_falls_back_to_io_graceful():
 
 
 def test_arity_mismatch_is_error():
-    from llmsim.model.layers.base_layer import _KernelLayer
-    from llmsim.graph.infershape import infer_shapes
+    from llmsim.model.layers.core import _KernelLayer
+    from llmsim.model.execution import infer_shapes
     g = build_graph(_meta())
     g.spec.lm_head.append(_KernelLayer("bad_resid", "residual_add", ["x_embed"], ["zzz"]))
     issues = infer_shapes(g)

@@ -1,6 +1,6 @@
 import pytest
 
-from llmsim.model.stats import WeightComponent, WeightStats
+from llmsim.model.statistics import WeightComponent, WeightStats
 
 
 def comps():

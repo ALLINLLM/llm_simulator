@@ -2,8 +2,8 @@
 import pytest
 
 from helpers import make_profile
-from llmsim.backends import get_gpu, CpuOverheadSpec
-from llmsim.config.config import (FrameworkConfig, HardwareConfig, InferConfig,
+from llmsim.backends import get_gpu, HardwareConfig
+from llmsim.config.config import (FrameworkConfig, SimConfig, InferConfig,
                                   SamplingConfig, SpecDecodeConfig, PrefixCachingConfig)
 from llmsim.model.metadata import extract_model_meta, ModelMeta
 from llmsim.sim.compute import compute_estimate
@@ -21,8 +21,7 @@ def profile(**over):
 def est(prof, fw=None, infer=None, **kw):
     """按 SIMWorker 的装配口径估算：profile 以当前 FrameworkConfig 重建。
 
-    graph 驱动路径的 TP/EP 缩放由建图时的权重/形状切分承担（compute_flops_graph
-    的 tp/ep 参数仅为兼容占位），因此并行缩放测试必须先按 fw 建图再估算。
+    graph 驱动路径的 TP/EP 缩放由建图时的权重/形状切分承担，因此并行缩放测试必须先按 fw 建图再估算。
     """
     fw = fw or FrameworkConfig()
     cls = prof.meta.model_profile_cls
@@ -31,8 +30,8 @@ def est(prof, fw=None, infer=None, **kw):
         cls = get_profile({"model_type": prof.meta.model_type,
                            "architectures": [prof.meta.architecture]})
     built = cls(prof.meta, fw)
-    return compute_estimate(built, built.meta, fw, get_gpu("h200"),
-                            CpuOverheadSpec(), infer or InferConfig(32, 16), **kw)
+    sc = SimConfig(framework=fw, infer=infer or InferConfig(32, 16), **kw)
+    return compute_estimate(built, sc, get_gpu(sc.hardware.backend))
 
 
 def test_basic_result_positive():
@@ -43,19 +42,16 @@ def test_basic_result_positive():
 def test_faster_gpu_faster():
     fw = FrameworkConfig()
     p = profile()
-    from llmsim.backends import get_gpu as gg
-    r1 = compute_estimate(p, p.meta, fw, gg("h200"), CpuOverheadSpec(), InferConfig(32, 16))
-    r2 = compute_estimate(p, p.meta, fw, gg("b200"), CpuOverheadSpec(), InferConfig(32, 16))
+    r1 = est(p, fw, hardware=HardwareConfig(backend='h200'))
+    r2 = est(p, fw, hardware=HardwareConfig(backend='b200'))
     assert r2.prefill_time_s < r1.prefill_time_s
 
 
 def test_cpu_overhead_adds():
     p = profile()
-    r1 = compute_estimate(p, p.meta, FrameworkConfig(), get_gpu("h200"),
-                          CpuOverheadSpec(us_per_token_cpu=0.01), InferConfig(32, 16))
-    r2 = compute_estimate(p, p.meta, FrameworkConfig(), get_gpu("h200"),
-                          CpuOverheadSpec(us_per_token_cpu=100.0), InferConfig(32, 16))
-    assert r2.tpot_ms > r1.tpot_ms or r2.throughput_tps <= r1.throughput_tps
+    fast, slow = [HardwareConfig.from_dict({'cpu': {'us_per_token_cpu': cost}}) for cost in (0.01, 100)]
+    r1, r2 = est(p, hardware=fast), est(p, hardware=slow)
+    assert r2.tpot_ms > r1.tpot_ms and r2.throughput_tps < r1.throughput_tps
 
 
 def test_spec_decode_speedup():
@@ -73,14 +69,17 @@ def test_prefix_caching_reduces_prefill():
     assert est(p, pc, InferConfig(64, 16)).prefill_time_s < est(p, infer=InferConfig(64, 16)).prefill_time_s
 
 
-def test_tp_reduces_time_and_scales_prefill():
+def test_tp_scales_compute_but_link_can_dominate():
     """graph 路径的 TP 缩放：权重/形状在建图时按 tp_size 切分，单卡 FLOPs 减半。"""
     p = profile()
     r1 = est(p, FrameworkConfig(tp_size=1), InferConfig(64, 32))
     r2 = est(p, FrameworkConfig(tp_size=2), InferConfig(64, 32))
     assert r2.prefill_flops == pytest.approx(r1.prefill_flops / 2, rel=0.05)
-    assert r2.prefill_time_s < r1.prefill_time_s
-    assert r2.ttft_s < r1.ttft_s
+    assert r2.comm_time_s > r1.comm_time_s == 0
+    fast = est(p, FrameworkConfig(tp_size=2), InferConfig(64, 32),
+               hardware=HardwareConfig(interconnect_bw_gbps=10000))
+    assert fast.prefill_flops == r2.prefill_flops
+    assert fast.ttft_s < r1.ttft_s < r2.ttft_s
 
 
 def test_reasoning_tokens_add_to_prefill():
@@ -101,19 +100,21 @@ def test_moe_decode_flops_bounded_by_active():
 def test_sp_dp_cp_ep_parallelism():
     """SP(=TP，建图时切分)、DP(吞吐线性扩展)、PCP/DCP(compute_estimate 按 cp 收缩)。"""
     p = profile()
-    assert FrameworkConfig(tp_size=2).parallel.sp_size == 2
+    assert FrameworkConfig(tp_size=2).parallel.sp_size == 1
+    assert FrameworkConfig(tp_size=2, enable_sp=True).parallel.sp_size == 2
     r1 = est(p, FrameworkConfig(tp_size=1), InferConfig(64, 32))
     r2 = est(p, FrameworkConfig(tp_size=2), InferConfig(64, 32))
-    assert r2.prefill_time_s < r1.prefill_time_s
+    assert r2.prefill_flops < r1.prefill_flops and r2.comm_time_s > 0
     r1 = est(p, FrameworkConfig(tp_size=1, dp_size=1), InferConfig(32, 16))
     r4 = est(p, FrameworkConfig(tp_size=1, dp_size=4), InferConfig(32, 16))
     assert r4.throughput_tps > r1.throughput_tps
-    r1 = est(p, FrameworkConfig(cp_mode="pcp", cp_size=1), InferConfig(64, 32))
-    r4 = est(p, FrameworkConfig(cp_mode="pcp", cp_size=4), InferConfig(64, 32))
-    assert r4.prefill_time_s < r1.prefill_time_s
-    r1 = est(p, FrameworkConfig(cp_mode="dcp", cp_size=1), InferConfig(64, 32))
-    r4 = est(p, FrameworkConfig(cp_mode="dcp", cp_size=4), InferConfig(64, 32))
-    assert r4.prefill_flops < r1.prefill_flops
+    mqa = profile(num_key_value_heads=1)
+    tp = est(mqa, FrameworkConfig(tp_size=4), InferConfig(64, 32))
+    dcp = est(mqa, FrameworkConfig(tp_size=4, dcp_size=4), InferConfig(64, 32))
+    assert dcp.prefill_flops == tp.prefill_flops
+    assert dcp.prefill_time_s == tp.prefill_time_s
+    assert dcp.decode_flops_per_token == tp.decode_flops_per_token  # 收集 Q，KV 读量下降而非 GEMM /4
+    assert dcp.comm_time_s > 0
 
 
 def test_ep_splits_expert_flops():
@@ -134,16 +135,21 @@ def test_ep_splits_expert_flops():
     assert tp.prefill_flops == pytest.approx(ep.prefill_flops, rel=0.05)
 
 
-def test_comm_time_added_for_cp_only():
-    p = profile()
+def test_pcp_only_shards_token_work():
+    p = profile(architectures=['DeepseekV3ForCausalLM'], model_type='deepseek_v3',
+                kv_lora_rank=8, q_lora_rank=16, qk_nope_head_dim=8, qk_rope_head_dim=4, v_head_dim=8)
     hw = HardwareConfig(interconnect_bw_gbps=100)
-    r1 = est(p, FrameworkConfig(cp_mode="dcp", cp_size=1), InferConfig(64, 32), hardware=hw)
-    r4 = est(p, FrameworkConfig(cp_mode="dcp", cp_size=4), InferConfig(64, 32), hardware=hw)
-    assert r4.comm_time_s > r1.comm_time_s
+    r1 = est(p, FrameworkConfig(), InferConfig(64, 32), hardware=hw)
+    pcp = est(p, FrameworkConfig(pcp_size=4), InferConfig(64, 32), hardware=hw)
+    # PCP 分片只作用于逐 token 计算。恢复采样位置后每个请求仍做一次完整 lm_head 和 softmax。
+    lm = (2 * p.meta.hidden_size + 5) * p.meta.vocab_size * FrameworkConfig().batch.num_requests
+    assert pcp.prefill_flops == (r1.prefill_flops - lm) // 4 + lm
+    assert pcp.comm_time_s > r1.comm_time_s
+    assert pcp.decode_step_time_s == pytest.approx(r1.decode_step_time_s)
 
 
 def test_graph_flops_matches_hand_formula():
-    from llmsim.graph.infershape import compute_flops_graph
+    from llmsim.model.statistics import compute_flops_graph
     prof = make_profile(extract_model_meta({
         "architectures": ["LlamaForCausalLM"], "model_type": "llama",
         "num_hidden_layers": 2, "hidden_size": 128, "num_attention_heads": 8,
@@ -163,15 +169,9 @@ def test_graph_flops_matches_hand_formula():
     assert fl == pytest.approx(expect, rel=0.02)
 
 
-def test_compute_decode_uses_graph_flops_avg_kv(monkeypatch):
-    import llmsim.sim.compute as cm
-    calls = []
-
-    def fake(graph, tokens, kv_len=None, tp=1, ep=1, calib=None):
-        calls.append((tokens, kv_len))
-        return 500.0
-
-    monkeypatch.setattr(cm, "_graph_flops", fake)
-    r = est(profile(), infer=InferConfig(8, 4))
-    assert r.decode_flops_per_token == pytest.approx(500.0)
-    assert (1, 8 + 4 // 2) in calls
+def test_compute_decode_uses_graph_flops_avg_kv():
+    from llmsim.model.statistics import compute_flops_graph
+    p = profile()
+    r = est(p, infer=InferConfig(8, 4))
+    assert r.decode_flops_per_token == compute_flops_graph(p.graph, kv_len=8 + 4 // 2)
+    assert r.decode_flops_per_token > compute_flops_graph(p.graph, kv_len=8)

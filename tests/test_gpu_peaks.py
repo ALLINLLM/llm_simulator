@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from llmsim.backends import get_gpu, load_gpu_catalog
-from llmsim.config.gpu import (
+from llmsim.backends.gpu import (
     calculate_hbm_bandwidth_gbps, calculate_peak_tflops, calculate_tensor_core_tflops,
 )
 

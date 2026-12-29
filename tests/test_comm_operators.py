@@ -5,11 +5,10 @@
   （输入维 axis=1 切分）；切分规格由 parallel_spec（ParallelSpec）表达，
   模型级并行（ParallelConfig tp/ep/pp/dp/cp）仍从 parallel= 传入。
 - 权重切分：WeightSpec.shard_axis 由层按 ParallelSpec 标注（column→axis or 0，
-  row→axis or 1，experts→0）；SP==TP 无独立算子、DP 为副本无通信、
+  row→axis or 1，experts→0）；SP 复用 TP 组并按本步布局生成 RS/AG，DP 分摊请求，
   CP(pcp/dcp) 在 compute/memory 层建模（_comm_seconds、KV÷cp）。
 - 通信算子集中管理于 communication_operator.py：allreduce/allgather/send/
-  receive/dispatch/combine/reducescatter；FLOPs=0，形状 passthrough
-  （图张量恒全宽，切分经 attrs 表达）。
+  receive/dispatch/combine/reducescatter；FLOPs=0，形状由具体通信语义决定。
 - 层级插入规则：row 并行输出经 *_communication 中转张量 → allreduce；
   lm_head/embed 的 vocab 维并行 → allgather/allreduce；MoE experts 在
   ep_size>1 时 → dispatch（进）+ combine（出）；PP 阶段边界 → send/receive。
@@ -19,7 +18,8 @@ from pathlib import Path
 import pytest
 
 from helpers import build_graph
-from llmsim.config.config import FrameworkConfig, ParallelConfig
+from llmsim.config import FrameworkConfig
+from llmsim.model.structure import ParallelConfig
 from llmsim.model.layers import (
     BaseLinearLayer, ReplicateLinearLayer, ColumnParallelLinearLayer,
     RowParallelLinearLayer, ParallelLmLayer, VocabEmbeddingLayer, ParallelSpec, WeightSpec,
@@ -29,7 +29,7 @@ from llmsim.model.models import get_profile
 
 
 def _comm_ops(g):
-    from llmsim.model.operators import _ops_dtype_for
+    from llmsim.model.operators.base_operator import _ops_dtype_for
     return [o for o in g.operators if _ops_dtype_for(o.ops_dtype) == "communication"]
 
 
@@ -56,10 +56,37 @@ def test_comm_ops_zero_flops_passthrough_shapes():
     for kernel in ("allreduce", "allgather", "send", "receive",
                    "dispatch", "combine", "reducescatter"):
         o = create_operator(f"c_{kernel}", kernel, ["x"], ["x"])
-        from llmsim.model.operators import _ops_dtype_for
+        from llmsim.model.operators.base_operator import _ops_dtype_for
         assert _ops_dtype_for(o.ops_dtype) == "communication"
         assert o.infer_shapes([[2, 16, 128]]) == [[2, 16, 128]]
         assert o.infer_flops([[2, 16, 128]]) == 0
+
+
+@pytest.mark.parametrize('kernel,expected', [
+    ('allreduce', 192), ('allgather', 384), ('reducescatter', 96),
+    ('dispatch', 96), ('combine', 96), ('send', 128), ('receive', 128),
+])
+def test_per_rank_traffic(kernel, expected):
+    from llmsim.model.operators import create_operator
+    op = create_operator('edge', kernel, attrs={'world_size': 4})
+    shapes, types = [[1, 8, 8]], ['bf16']  # 128 B
+    if kernel in ('dispatch', 'combine'):
+        # 8 tokens × 4 专家 / 4 卡；两个方向均发送 8 对中的 3/4，不发送路由索引。
+        shapes = [[1, 8, 4, 8] if kernel == 'dispatch' else [8, 8], [1, 8, 4]]
+        types.append('int32')
+    assert op.infer_traffic(shapes, types, op.infer_shapes(shapes), ['bf16']) == expected
+    if kernel not in ('send', 'receive'):
+        op.attrs['world_size'] = 1
+        assert op.infer_traffic(shapes, types, op.infer_shapes(shapes), ['bf16']) == 0
+
+
+def test_pp_both_endpoints_account_for_all_tensors():
+    from llmsim.model.operators import create_operator
+    shapes, types = [[2, 16], [2, 8]], ['fp8', 'fp32']
+    for kernel in ('send', 'receive'):
+        op = create_operator('boundary', kernel)
+        assert op.infer_traffic(shapes, types, shapes, types) == 96
+        assert op.infer_memory(shapes, types, shapes, types) == 96
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +136,7 @@ def test_row_parallel_appends_allreduce():
     assert ops[0].op_type == "o_proj"
     ar = ops[-1]
     assert ar.kernel == "allreduce"
-    from llmsim.model.operators import _ops_dtype_for
+    from llmsim.model.operators.base_operator import _ops_dtype_for
     assert _ops_dtype_for(ar.ops_dtype) == "communication"
     # row 并行输出经 *_communication 中转张量，allreduce 后还原层输出名
     assert ops[0].outputs == ["attn_out_communication"]
@@ -214,7 +241,8 @@ def test_graph_infershape_clean_with_comm_ops():
     g = build_graph(_dense_meta(), tp_size=2)
     comm = _comm_ops(g)
     assert comm, "dense 图应含 allreduce（o_proj/down 行并行）"
-    from llmsim.graph.infershape import infer_shapes, compute_flops_graph
+    from llmsim.model.execution import infer_shapes
+    from llmsim.model.statistics import compute_flops_graph
     issues = infer_shapes(g, batch=2, seq=16)
     assert [i for i in issues if i.level == "error"] == []
     fl = compute_flops_graph(g, tokens=16)
@@ -236,3 +264,18 @@ def test_v3_graph_comm_ops():
     prof = cls(m, FrameworkConfig(tp_size=2, ep_size=2), expand=False)
     kernels = {o.kernel for o in _comm_ops(prof.graph)}
     assert {"allreduce", "dispatch", "combine"} <= kernels
+
+
+def test_shared_dispatch_packs_pairs_once_and_combine_restores_local_shape():
+    from llmsim.model.operators import create_operator
+    dispatch = create_operator('send', 'dispatch', attrs={'world_size': 8, 'pool_batch': 128})
+    ids = [32, 1, 8]
+    packed = dispatch.infer_shapes([[*ids, 7168], ids])
+    assert packed == [[128, 7168]]  # 128 个全池 token × 8 专家 ÷ 8 卡
+    assert dispatch.attrs['effective_pairs'] == 128
+    gemm = create_operator('gate', 'group_matmul', attrs={'effective_pairs': 128})
+    inputs = [packed[0], [32, 7168, 4096], ids]
+    assert gemm.infer_shapes(inputs) == [[128, 4096]]
+    assert gemm.infer_flops(inputs) == 7_516_192_768
+    combine = create_operator('recv', 'combine', attrs={'world_size': 8})
+    assert combine.infer_shapes([packed[0], ids]) == [[32, 1, 8, 7168]]

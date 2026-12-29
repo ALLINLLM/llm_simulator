@@ -1,0 +1,10 @@
+# 稀疏 MLA：PCP 扩展预填充计算组，DCP 在 PCP 组内分片 KV，不再增加卡数。
+model: examples/models/deepseek-v32
+hardware:
+  backend: b300
+framework:
+  name: vllm
+  max_model_len: 8192  # 用实际服务长度预算 KV，而非为每个请求预留模型最大上下文
+  parallel: {tp_size: 4, pcp_size: 4, dcp_size: 4}  # 每副本 16 卡
+  batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
+infer: {input_tokens: 2048, output_tokens: 512}

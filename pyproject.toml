@@ -18,7 +18,7 @@ dependencies = [
 hub = ["huggingface_hub>=0.23"]
 modelscope = ["modelscope>=1.15"]
 trace = ["torch>=2.1"]
-dev = ["pytest>=7.4", "build>=1.0"]
+dev = ["pytest>=7.4", "build>=1.0", "openpyxl>=3.1"]
 
 [project.scripts]
 llmsim = "llmsim.cli.main:main"
@@ -30,7 +30,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-llmsim = ["config/*.yaml"]
+llmsim = ["backends/*.yaml", "config/*.yaml"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

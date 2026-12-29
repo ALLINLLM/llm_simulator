@@ -8,13 +8,16 @@ BaseArchProfile 是不做结构搭建的解析式兜底，仅凭 config.json 超
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import replace
 
-from ..stats import WeightStats
-from ..metadata import DTYPE_BYTES, ModelMeta
-from ..modelspec import ModelSpec
-from ...config.config import ParallelConfig
-from ...graph import Graph
-from ..layers.base_layer import WeightSpec
+from ..statistics.weights import WeightStats
+from ..metadata.dtypes import DTYPE_BYTES
+from ..metadata.attributes import ModelMeta
+from ..structure.spec import ModelSpec
+from ..structure.parallel import validate_parallel
+from ..structure.ir import Graph
+from ..layers.moe import MixtureOfExpertsLayer
+from ..operators.expert_load import ExpertLoad
 
 
 class ArchProfile(ABC):
@@ -27,73 +30,21 @@ class ArchProfile(ABC):
 
     family: str = "generic"
     spec: ModelSpec | None = None
+    validate_parallel = staticmethod(validate_parallel)
 
     def __init__(self, meta:ModelMeta, framework_conf: "FrameworkConfig", expand: bool = False):
         self.meta = meta
         self.framework_conf = framework_conf
+        self.validate_parallel(meta, framework_conf.parallel)
         self.spec = self.generic_model_spec(meta, self.framework_conf, expand)
+        self.spec.parallel = framework_conf.parallel
         self.graph = Graph(meta=meta, spec=self.spec,
                             tp_size=framework_conf.tp_size, expanded=expand, num_layers=meta.num_hidden_layers)
         # R29：PP 阶段边界 send/receive（按 decode_layers 均分 stage）
         if framework_conf.pp_size > 1 and self.spec is not None:
-            self._insert_pp_comm(framework_conf.pp_size, expand)
-
-    def _update_layerspec_pp_stage(self, piece: "DecodeLayer", stageId: int=0) -> None:
-        update_sub_layers = piece.sub_layers if stageId == 0 else piece.sub_layers
-        for idx, layer in enumerate(piece.sub_layers):
-            layer.layer_name = f"stage{stageId}_{layer.layer_name}"
-    
-    def _insert_pp_comm(self, pp_size: int, expand: bool = False) -> None:
-        """R29：PP 阶段边界通信——按逻辑层数均分 stage（折叠 spec 按层拆分），
-        stage 末层追加 send、下一 stage 首层前置 receive。"""
-        import copy
-
-        from ..layers.base_layer import _KernelLayer
-        dls = self.spec.decode_layers
-        total = sum(dl.num_layers for dl in dls)
-        if total < pp_size or pp_size < 1:
-            return
-        per = -(-total // pp_size)          # 每 stage 逻辑层数（向上取整）
-        new_dls: list = []
-        stages: list[list] = []
-        cur: list = []
-        cur_layers = 0
-        for dl in dls:
-            remaining = dl.num_layers
-            while remaining > 0:
-                take = min(remaining, per - cur_layers)
-                if take == dl.num_layers and not cur:
-                    piece = dl
-                else:
-                    piece = copy.deepcopy(dl)          # 浅拷贝：num_layers 独立
-                    # piece.sub_layers = list(dl.sub_layers)   # 断开共享列表（R29 边界算子互不影响）
-                    piece.num_layers = take
-                self._update_layerspec_pp_stage(piece, stageId=len(stages))
-                new_dls.append(piece)
-                cur.append(piece)
-                cur_layers += take
-                remaining -= take
-                if cur_layers == per and len(stages) < pp_size - 1:
-                    stages.append(cur)
-                    cur, cur_layers = [], 0
-        if cur:
-            stages.append(cur)
-        self.spec.decode_layers = new_dls
-        for si in range(len(stages) - 1):
-            stage_last, stage_first = stages[si][-1], stages[si + 1][0]
-            if not stage_last.sub_layers or not stage_first.sub_layers:
-                continue
-            if expand:
-                # 展开图：每层有独立流，接口取下一 stage 首层的输入流
-                stream = stage_first.sub_layers[0].activate_inputs
-            else:
-                # 折叠图：层共享同一组流，接口取上一 stage 末层的输出流
-                stream = stage_last.sub_layers[-1].outputs
-            stream_tmp = [f"{o}_send_out" for o in stream]
-            stage_last.add(_KernelLayer(f"pp_send_stage{si}", "send",
-                                        stream, stream_tmp))
-            stage_first.sub_layers.insert(0, _KernelLayer(f"pp_receive_stage{si}", "receive",
-                                                          stream_tmp, stream))
+            from ..layers.parallel.pipeline import partition_stages
+            partition_stages(self.spec, framework_conf.pp_size, expand)
+            self.graph.relink_activations()  # PP 改名及新增边要在 SP 匹配和导出前落位
 
     @property
     def weight_stats(self) -> "WeightStats | None":
@@ -105,14 +56,40 @@ class ArchProfile(ABC):
         """Return extra ModelMeta field values parsed from config."""
         return {}
     
-    def count(self) -> WeightStats:
-        """Per-component parameter/dtype/byte accounting."""
-        return self.spec.weight_stats
+    def prepare(self, step):
+        """用首个真实批次构建导出图；解析模型不虚构算子。"""
+        from ..execution import infer_step
+        return infer_step(self.graph, step) if self.graph is not None else []
 
-    def active(self, include_embed: bool = True) -> int:
-        """Parameters active for one token."""
-        s = self.count()
-        return s.active_incl_embed if include_embed else s.active_excl_embed
+    def request_kv_bytes(self, quant, tokens):
+        """PD 迁移的是整条请求的 KV，而非某一个 TP 或 PP 分片。"""
+        return self.kv_bytes_per_token(self.meta, quant, 1, pp=1) * tokens
+
+    def local_weight_bytes(self, quant, par):
+        """图权重已在建图时切分，返回未按 PP 平摊的本地字节数。"""
+        self.graph.validate_weight_layout(par)
+        return self.weight_stats.bytes_with_quant(quant, local=True)
+
+    def active_weight_bytes(self, quant, par, pool_tokens: int) -> float:
+        """模型级 Decode 读量：从本地常驻量扣除未命中的 W13/W2，保留稠密权重。"""
+        total = self.local_weight_bytes(quant, par)
+        if not self.meta.is_moe:
+            return total
+        components = {c.name: c for c in self.weight_stats.components}
+        for layer, weights, repeats in self.spec._iter_weights():
+            if not isinstance(layer, MixtureOfExpertsLayer):
+                continue
+            load = ExpertLoad.uniform(layer.num_experts, layer.num_experts_per_tok,
+                                      layer.shared_experts if layer.fused else 0,
+                                      pool_tokens, par.ep_size, resident_experts=weights[0].dims[0])
+            # 通用 MoE 的专家和稠密权重同属 layers，不能直接缩放整个组件。
+            for w in weights:
+                if w.buffer:
+                    continue
+                c = components[w.kind]
+                unit = c.bytes_with_quant(quant, local=True) / c.card_params
+                total -= (1 - load.weight_read_ratio) * w.flat_params * repeats * unit
+        return total
 
     @abstractmethod
     def kv_bytes_per_token(self, meta, dt: str, tp: int, pp: int = 1) -> float:
@@ -142,6 +119,7 @@ class BaseArchProfile(ArchProfile):
     def __init__(self, meta: ModelMeta, framework_conf: "FrameworkConfig", expand: bool = False):
         self.meta = meta
         self.framework_conf = framework_conf
+        self.validate_parallel(meta, framework_conf.parallel)
         self.spec = None
         self.graph = None
         self._weight_stats = self._analytic_weight_stats()
@@ -172,8 +150,8 @@ class BaseArchProfile(ArchProfile):
         routed_experts/mtp/lm_head），保证 base profile 与专用 profile 的
         [weights] 报告可比。MoE 专家只计 (topk+S) 个激活专家为 active。
         """
-        from ..metadata import resolve_component_dtype
-        from ..stats import WeightComponent, WeightStats
+        from ..metadata.dtypes import resolve_component_dtype
+        from ..statistics.weights import WeightComponent, WeightStats
 
         meta, q = self.meta, self.meta.quant
         h, vocab = meta.hidden_size, meta.vocab_size
@@ -218,13 +196,48 @@ class BaseArchProfile(ArchProfile):
         comps.append(_comp("lm_head", vocab * h, "lm_head"))
         return WeightStats.build(comps, mtp_names=("mtp",), embed_params=vocab * h)
 
-    # ------------------------------------------------------------------
-    # 解析式 FLOPs（对齐 graph 驱动口径：matmul/attention ÷tp、experts ÷ep）
-    # ------------------------------------------------------------------
-    def estimate_flops(self, tokens: int, kv_len: int | None = None,
-                       tp: int = 1, ep: int = 1, attention_coef: float = 1.0) -> float:
-        """单 request 单卡 FLOPs。kv_len 给定 → decode 单 token 口径。"""
-        tp, ep = max(int(tp), 1), max(int(ep), 1)
+    def _projection_params(self, width):
+        """全层 QKV + O 矩阵参数；KV 头不足时复制，两个 Norm 不属于投影。"""
+        m = self.meta
+        q = m.num_attention_heads // width
+        kv = max(1, m.num_key_value_heads // width)
+        return 2 * m.num_hidden_layers * m.hidden_size * m.head_dim * (q + kv)
+
+    def local_weight_bytes(self, quant, par):
+        """解析模型的单卡权重（未分 PP），显存容量与 Decode 权重读取共用。"""
+        ws = self._weight_stats
+        # vLLM PCP 下 EP 可以覆盖多个 TP 组；仅专家部分改用 EP 分母。
+        experts_div = par.ep_size if par.ep_enabled else par.tp_size
+        total = sum(c.bytes_with_quant(quant) / (experts_div if c.name == 'routed_experts' else par.tp_size)
+                    for c in ws.components)
+        if par.attention_tp_size != par.tp_size or par.attention_tp_size > self.meta.num_key_value_heads:
+            # 仅替换原本平均分给 TP 的投影份额，保留词表和 FFN 口径。
+            layer = next(c for c in ws.components if c.name == 'layers')
+            local = self._projection_params(par.attention_tp_size)
+            extra = local - self._projection_params(1) / par.tp_size
+            total += extra * layer.bytes_with_quant(quant) / layer.params
+        return total
+
+    def active_weight_bytes(self, quant, par, pool_tokens: int) -> float:
+        """解析模型的专家总量按比例均摊，无整数槽位补齐，先算全池去重比例。"""
+        total = self.local_weight_bytes(quant, par)
+        meta = self.meta
+        if not meta.is_moe:
+            return total
+        load = ExpertLoad.uniform(meta.num_experts, meta.num_experts_per_tok or 1,
+                                  meta.num_shared_experts, pool_tokens)
+        divisor = par.ep_size if par.ep_enabled else par.tp_size
+        experts = sum(c.bytes_with_quant(quant) for c in self.weight_stats.components
+                      if c.name == 'routed_experts')
+        return total - experts / divisor * (1 - load.weight_read_ratio)
+
+    def flop_components(self, tokens, kv_len=None, tp=None, ep=None, pool_requests_per_local=None,
+                        *, visible_kv=None):
+        """单请求单卡的线性层与 Attention 工作量，分块时另给累计可见 KV。"""
+        par = self.framework_conf.parallel
+        if tp is not None and tp != par.tp_size:
+            par = replace(par, tp_size=max(int(tp), 1))
+        tp, ep = par.tp_size, par.ep_size if ep is None else max(int(ep), 1)
         meta = self.meta
         ws = self._weight_stats
         experts_active = sum(c.active_params for c in ws.components
@@ -233,14 +246,23 @@ class BaseArchProfile(ArchProfile):
         lm = next((c.params for c in ws.components if c.name == "lm_head"), 0)
         # matmul FLOPs = 2×参数量；dense/lm_head 按 TP 切分，专家按 EP 摊
         # （无 EP 时随 MoE 层内 TP 切分）；均按激活专家数（topk+S），不按全量
-        experts_div = ep if ep > 1 else tp
-        matmul_per_token = 2.0 * (dense_active + lm) / tp + 2.0 * experts_active / experts_div
+        matmul_per_token = 2.0 * (dense_active + lm) / tp
         s = max(int(tokens), 1)
-        kv = int(kv_len) if kv_len else s
-        # prefill：q_pos=tokens；decode 单 token：q_pos=1、kv=历史长度；attention 按 head 切分 ÷tp
-        q_pos = 1 if kv_len else s
-        attn = (meta.num_hidden_layers * 4.0 * q_pos * kv
-                * meta.num_attention_heads * meta.head_dim * attention_coef) / tp
-        if kv_len:
-            return matmul_per_token + attn
-        return matmul_per_token * s + attn
+        prefill = kv_len is None
+        heads = par.attention_heads_for(meta.num_attention_heads, prefill=prefill)
+        q_pos = par.local_query_length(s) if prefill else 1
+        kv = (visible_kv or s) if prefill else par.kv_rows(kv_len)
+        attn = meta.num_hidden_layers * 4.0 * q_pos * kv * heads * meta.head_dim
+        rows = s if prefill and par.framework == 'sglang' else q_pos
+        linear = matmul_per_token * rows
+        # 解析模型没有 Dispatch 张量；按同样的池内有效请求数估算专家负载。
+        if ep > 1:
+            pool = par.ep_dp_size if pool_requests_per_local is None else pool_requests_per_local
+            expert_rows = q_pos * (par.pcp_size if prefill else 1) * pool / ep
+        else:
+            expert_rows = rows / tp
+        linear += 2.0 * experts_active * expert_rows
+        if par.attention_tp_size != tp or par.attention_tp_size > meta.num_key_value_heads:
+            linear -= 2.0 * self._projection_params(1) / tp * rows
+            linear += 2.0 * self._projection_params(par.attention_tp_size) * q_pos
+        return linear, attn

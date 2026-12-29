@@ -8,7 +8,7 @@ import pytest
 
 from helpers import build_graph
 from llmsim.model.metadata import extract_model_meta
-from llmsim.model.modelspec import ModelSpec
+from llmsim.model.structure import ModelSpec
 
 V3 = {
     "architectures": ["DeepseekV3ForCausalLM"], "model_type": "deepseek_v3",
@@ -53,7 +53,7 @@ LLAMA = {
 
 def test_weights_only_layer_removed():
     import llmsim.model.layers as L
-    import llmsim.model.layers.base_layer as bl
+    import llmsim.model.layers.core as bl
     assert not hasattr(L, "_WeightsOnlyLayer")
     assert not hasattr(bl, "_WeightsOnlyLayer")
 
@@ -70,7 +70,7 @@ def test_every_weight_consumed_by_operator(cfg, expand):
             specs = []
             if isinstance(ws, ModelSpec.__mro__[0]):  # pragma: no cover
                 pass
-            from llmsim.model.layers.base_layer import WeightSpec
+            from llmsim.model.layers import WeightSpec
             if isinstance(ws, WeightSpec):
                 specs = [ws]
             elif isinstance(ws, list):
@@ -95,7 +95,7 @@ def test_lm_head_and_embed_weights_consumed():
                 ws = getattr(sl, "weight", None)
                 if ws is None:
                     continue
-                from llmsim.model.layers.base_layer import WeightSpec
+                from llmsim.model.layers import WeightSpec
                 specs = [ws] if isinstance(ws, WeightSpec) else \
                     [w for w in ws if isinstance(w, WeightSpec)]
                 for w in specs:

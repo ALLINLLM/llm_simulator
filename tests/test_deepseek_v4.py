@@ -2,7 +2,8 @@
 import pytest
 
 from helpers import make_profile, spec_stats
-from llmsim.graph.infershape import compute_flops_graph, infer_shapes
+from llmsim.model.statistics import compute_flops_graph
+from llmsim.model.execution import infer_shapes
 from llmsim.model.metadata import extract_model_meta
 from llmsim.model.operators import create_operator
 
@@ -68,7 +69,7 @@ def test_v4_attention_flops_via_graph():
     prof = make_profile(m)
     g = prof.graph
     tokens = 8192
-    fl = compute_flops_graph(g, tokens=tokens, tp=1, ep=1)
+    fl = compute_flops_graph(g, tokens=tokens)
     from collections import Counter
     counts = Counter(m.layer_types)
     attn_sum = 0.0
@@ -77,8 +78,8 @@ def test_v4_attention_flops_via_graph():
         if kv_eff <= 0:
             continue
         attn_sum += n * 4 * 1 * tokens * kv_eff * m.num_attention_heads * m.head_dim
-    from llmsim.graph.infershape import graph_flops_by_kind
-    assert graph_flops_by_kind(g, tokens=tokens, tp=1, ep=1)["attention"] \
+    from llmsim.model.statistics import graph_flops_by_kind
+    assert graph_flops_by_kind(g, tokens=tokens)["attention"] \
         == pytest.approx(attn_sum, rel=1e-6)
 
 

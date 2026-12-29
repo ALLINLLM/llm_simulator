@@ -3,7 +3,7 @@
 按压缩率 r 把 KV latent 聚合为 compressed_kv，供稀疏注意力消费，并产出
 csum 压缩块位置索引；indexer 内部复用同一序列时用 ns 前缀隔离张量命名。
 """
-from .base_layer import _KernelLayer
+from .core import _KernelLayer
 
 def compress_layer(meta, suffix, t, in_pre, compressor_type="compressor_csa",
                    ratio=4, ns=""):

@@ -1,5 +1,7 @@
 # 需求 16+17 实现计划：运算符拆分（少数 ops_dtype + infer 入类）+ 评估从 LayerSpec 权重取数
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 把 `graph/layers` 与 `graph/ops` 拆成独立包，38 个 op_type 归并为 7 类 `ops_dtype`（实例以 `name` 区分），`infer_shapes/infer_flops/infer_memory` 统一进 `OperatorSpec` 类，并让评估（FLOPs/访存量/显存）从 LayerSpec 的 `WeightSpec` 逐算子取数；模型权重由 LayerSpec 层级统一承载管理（R18），`infer_memory` 定义为算子**访存量**（R19）。

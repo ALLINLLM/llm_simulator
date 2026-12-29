@@ -1,7 +1,7 @@
 import pytest
 
 from helpers import build_graph, make_profile, spec_stats
-from llmsim.graph.infershape import infer_shapes
+from llmsim.model.execution import infer_shapes
 from llmsim.model.metadata import extract_model_meta
 from llmsim.model.models import get_profile
 
@@ -22,8 +22,7 @@ V41 = {
 def test_v41_routes_to_own_profile():
     prof = get_profile(V41)
     assert prof.family == "deepseek_v41"
-    from llmsim.model.models.deepseek import DeepSeekProfile, V41Profile
-    assert DeepSeekProfile.for_type("deepseek_v41") is V41Profile
+    assert get_profile({"model_type": "deepseek_v41"}) is prof
 
 
 def test_v41_default_schedule_and_compression():
@@ -50,12 +49,16 @@ def test_v41_config_overrides_defaults():
 
 
 def test_v41_effective_context():
-    m = extract_model_meta(V41)
-    prof = make_profile(m)
-    assert prof._effective_context(m, "sliding_attention", 8192) == 256
-    assert prof._effective_context(m, "compressed_sparse_attention", 8192) \
-        == min(8192 // 2, 512)
-    assert prof._effective_context(m, "heavily_compressed_attention", 8192) == 32
+    # 直接检查模型实际装配出的三种 Attention，而不是测试一套重复的模型公式。
+    graph = make_profile(extract_model_meta(V41)).graph
+    sizes = {}
+    for block in graph.spec.decode_layers:
+        for op in block.operators:
+            if op.kernel == 'attention':
+                sizes[block.layer_type] = op.effective_context(
+                    8192, ratio=op.attrs['ratio'], window=op.attrs['window'], topk=op.attrs.get('index_topk'))
+    assert sizes == {'sliding_attention': 256, 'compressed_sparse_attention': 512,
+                     'heavily_compressed_attention': 32}
 
 
 def test_v41_graph_infers_clean_and_totals():

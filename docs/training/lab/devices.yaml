@@ -1,0 +1,10 @@
+# 教学假设，复制 H200 的基础规格以便控制变量，不是新产品规格。
+backends:
+  lab:
+    name: Lab Card
+    tflops_bf16: 989
+    tflops_fp16: 989
+    tflops_vector: 67
+    mem_bw_gbps: 4800
+    vram_per_card_gb: 141
+    interconnect_bw_gbps: 900

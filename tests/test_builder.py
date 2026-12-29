@@ -1,5 +1,5 @@
 from helpers import build_graph
-from llmsim.model.modelspec import ModelSpec
+from llmsim.model.structure import ModelSpec
 from llmsim.model.metadata import ModelMeta, extract_model_meta
 
 
@@ -223,9 +223,22 @@ def test_deepseek_v4_semantic_layers():
     }
     m = extract_model_meta(v4)
     g = build_graph(m, tp_size=1, expand=False)
-    # 折叠 = 每个 distinct layer_type 一个 spec（无 nextn 时不含 mtp）
-    assert len(g.spec.decode_layers) == len(set(m.layer_types)) == 3
+    # 本例各注意力类型只有一种 MLP，仍保留三个块。
+    assert len(g.spec.decode_layers) == len(set(zip(m.layer_types, m.mlp_layer_types))) == 3
     types = {o.op_type for o in g.spec.operators}
     assert {"compressor_csa", "compressor_hca", "indexer_topk", "sparse_attn",
             "hc_expand", "hc_collapse", "hash_moe_router"}.issubset(types)
     assert all(d.layer_type for d in g.spec.decode_layers)
+
+    # 自定义调度：相同注意力的非连续组合可以合并，不同路由必须有独立的图和权重名。
+    v4.update(layer_types=['sliding_attention'] * 4, mlp_layer_types=['moe', 'hash_moe', 'moe', 'moe'])
+    g = build_graph(extract_model_meta(v4))
+    blocks = g.spec.decode_layers
+    assert [b.num_layers for b in blocks] == [3, 1]
+    assert [any(op.op_type == 'hash_moe_router' for op in b.operators) for b in blocks] == [False, True]
+    assert len({b.name for b in blocks}) == 2
+    names = [op.name for op in g.operators]
+    outputs = [name for op in g.operators for name in op.outputs]
+    weights = [w.name for w in g.spec.weight_specs()]
+    for items in (names, outputs, weights):
+        assert len(items) == len(set(items))

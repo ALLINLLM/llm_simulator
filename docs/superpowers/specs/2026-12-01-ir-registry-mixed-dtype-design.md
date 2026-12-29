@@ -1,5 +1,7 @@
 # 需求 12-14 设计：IR 装配重构(DecodeLayerSpec/LayerSpec/OperatorSpec) + 算子融合 + 注册中心 + infershape 校准 + 逐 weight 混合 dtype
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 ## 1. 背景与目标
 
 基于已合并的 Plan 1（需求 10-11，`52c2e13`，157 测试通过），本设计覆盖需求 12/13/14，以一个 spec + 一个 plan 分三部分实现：

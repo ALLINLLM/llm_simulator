@@ -1,9 +1,10 @@
-# examples/analyze_deepseek_v3_ep.yaml (MoE EP over whole world; tp*pp*cp = ep)
+# TP8、EP8 共 8 卡；默认按模型最大上下文预留 KV，演示单卡超容。
 model: "examples/models/deepseek-v3"
-backend: h200
+hardware:
+  backend: h200
 framework:
   name: vllm
-  parallel: {tp_size: 8, pp_size: 1, cp_size: 1, ep_size: 8}     # ep == world(8)
+  parallel: {tp_size: 8, pp_size: 1, ep_size: 8}     # ep == world(8)
   quant: fp8
   batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
 infer: {input_tokens: 2048, output_tokens: 512}

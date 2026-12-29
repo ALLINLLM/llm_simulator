@@ -1,7 +1,6 @@
 """逐元素/路由类算子：norm、moe 路由、在线量化、激活、rope 与 io 杂项。
 
-共性：无矩阵乘，FLOPs 计 0 或按每 token 元素数线性计（如 norm 的
-2·per·tokens，读一遍加一遍）；MoE 专家计算不在此处（由 group_matmul
+共性：无矩阵乘，按输出或输入元素数估算等效工作量；MoE 专家计算不在此处（由 group_matmul
 承载），路由/查表类算子只搬运数据。"""
 from __future__ import annotations
 from functools import reduce
@@ -9,33 +8,29 @@ import copy
 import math
 
 from .base_operator import OperatorSpec
-from ...comm.quant import DTYPE_BYTES
+from .expert_load import ExpertLoad
+from ..metadata.dtypes import DTYPE_BYTES
 
 
 class NormOp(OperatorSpec):
-    """rmsnorm/layernorm：形状原样；FLOPs = 2·per·tokens。
+    """逐元素等效工作量，输入已经是当前 SP/CP 分片。"""
+    kernel = 'norm'
 
-    per 为每 token 归一化元素数（对 4-D mhc multiset 输入先除 hidden 维 s）；
-    ×2 对应均方差统计（sum x²）与仿射变换（x̂·g）两次逐元素遍历。"""
-    kernel: str = "norm"
     def infer_shapes(self, in_shapes):
         return list(in_shapes[:len(self.outputs)])
 
     def infer_flops(self, in_shapes, ctx=None):
-        """decode 阶段 tokens 取 ctx（1/step），否则按输入 seq 维——归一化
-        是逐 token 操作，计算量只随 token 数线性增长。"""
-        a = in_shapes[0]
-        if not a:
-            return 0
-        # 每 token 元数：prod(a[:-1]) / s（兼容 4-D mhc multiset 输入）
-        per = reduce(lambda x, y: x * y, a[:-1], 1)
-        if len(a) > 1 and a[1]:
-            per = per // a[1]
-        tokens = ctx.get("tokens", a[1] if len(a) > 1 else 1) if ctx else (a[1] if len(a) > 1 else 1)
-        return 2.0 * per * tokens
+        return math.prod(in_shapes[0]) * (7 if self.op_type == 'layernorm' else 4)
 
 
-class MoEOp(OperatorSpec):
+class _RoutingOutput:
+    def output_load(self, name, shape, step):
+        """TopK 的本地任务；使用 EP 的层改由 Dispatch 产生负载。"""
+        if name == self.attrs.get('expert_source') and self.attrs.get('num_experts'):
+            return ExpertLoad.from_routing(self.attrs, shape[0] * shape[1])
+
+
+class MoEOp(_RoutingOutput, OperatorSpec):
     """ops_dtype="moe" 归类类（hash_moe_router 等稀疏路由算子）。
 
     实际专家计算由 group_matmul/quant_group_matmul 承载；本类保持注册表
@@ -60,8 +55,11 @@ class QuantOp(OperatorSpec):
     """在线激活量化：x → (x_quant, x_scale)。
 
     fp8 权重层的 LinearLayer/MixtureOfExpertsLayer 在 quant matmul 前插入；
-    scale 为 per-token 标量（[*x[:-1], 1]），量化本身访存型、FLOPs 计 0。"""
+    scale 为 per-token 标量（[*x[:-1], 1]），每个激活元素按 3 次等效操作。"""
     kernel: str = "quant"
+
+    def output_dtype(self, index):
+        return 'fp32' if index else (self.attrs.get('quant_dtype') or 'fp8')
 
     def infer_shapes(self, in_shapes):
         a = list(in_shapes[0])
@@ -72,15 +70,14 @@ class QuantOp(OperatorSpec):
         return [list(a), [*a[:-1], scale_shape]]
 
     def infer_flops(self, in_shapes, ctx=None):
-        # 量化是纯访存操作（amax 统计 + cast），计算量可忽略
-        return 0
+        return 3 * math.prod(in_shapes[0])
 
 
 class ActivationOp(OperatorSpec):
     """gelu/attn_sink…：原样；silu_mul：末维减半；residual_add：取输入 1。"""
     kernel: str = "activation"
     def infer_shapes(self, in_shapes):
-        """逐 op_type 推形状；FLOPs 计 0（激活/逐元素加的算力远小于 GEMM）。"""
+        """按激活类型推导输出形状。"""
         if self.op_type == "silu_mul":
             a = in_shapes[0]
             result = copy.deepcopy(a)
@@ -91,7 +88,8 @@ class ActivationOp(OperatorSpec):
         return [list(in_shapes[0])]
 
     def infer_flops(self, in_shapes, ctx=None):
-        return 0
+        per_element = {'silu_mul': 5, 'gelu': 8, 'residual_add': 1}.get(self.op_type, 0)
+        return per_element * math.prod(self.infer_shapes(in_shapes)[0])
 
 
 class RotaryEmbeddingOp(OperatorSpec):
@@ -104,8 +102,7 @@ class RotaryEmbeddingOp(OperatorSpec):
         return list(in_shapes[1:len(self.outputs)+1])
 
     def infer_flops(self, in_shapes, ctx=None):
-        # 旋转为逐元素三角运算，算力可忽略
-        return 0
+        return 3 * sum(math.prod(shape) for shape in self.infer_shapes(in_shapes))
 
     def infer_memory(self, in_shapes: list[list[int]], in_dtypes: list[str],
                          out_shapes: list[list[int]], out_dtypes: list[str]) -> int:
@@ -115,24 +112,28 @@ class RotaryEmbeddingOp(OperatorSpec):
         （b·s × head_dim，rope 表随序列长度增长）。"""
         super().infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)
         total = 0.0
-        for shp, dt in zip(in_shapes[:3], in_dtypes[:3]):
+        # 普通 RoPE 有 Q/K，索引器仅有 Q；旋转表均为最后一个输入。
+        for shp, dt in zip(in_shapes[:-1], in_dtypes[:-1]):
             if shp:
                 total += reduce(lambda x, y: x * y, shp) * DTYPE_BYTES.get(dt, 2.0)
         # weight
-        b,s = in_shapes[1][:2]
-        rt_weight_shapes = [b*s, in_shapes[3][-1]]
-        total += reduce(lambda x, y: x * y, rt_weight_shapes) * DTYPE_BYTES.get(in_dtypes[2], 2.0)
+        b, s = in_shapes[1][:2]
+        total += b * s * in_shapes[-1][-1] * DTYPE_BYTES.get(in_dtypes[-1], 2.0)
         for shp, dt in zip(out_shapes, out_dtypes):
             if shp:
                 total += reduce(lambda x, y: x * y, shp) * DTYPE_BYTES.get(dt, 2.0)
         return int(total)
 
 
-class IoOp(OperatorSpec):
+class IoOp(_RoutingOutput, OperatorSpec):
     """embedding/compressor/indexer/hc 等：逐 op_type 固定形状，缺省原样。"""
     kernel: str = "io"
+    context_layouts = ('context_shard', 'context_hidden_layout',
+                       'ffn_input_layout', 'ffn_output_layout')
     zero_memory_kernel = [
-        "split", "reshape", "transpose", "unsqueeze", "squeeze", "expand"
+        *context_layouts, 'context_payload', 'context_kv_layout', 'context_topk_merge',
+        "split", "reshape", "transpose", "unsqueeze", "squeeze", "expand",
+        "attention_input_layout", "attention_output_layout", "sp_residual_layout",
     ]
     def infer_shapes(self, in_shapes):
         """逐 op_type 推形状：embedding 查表、split 按比例切、reshape 支持 -1
@@ -140,6 +141,22 @@ class IoOp(OperatorSpec):
         a = in_shapes[0]
         b, s = self._b_s(in_shapes)
         op = self.op_type
+        if op == 'context_payload':
+            return [list(self.attrs['payload_shape'])]
+        if op == 'context_kv_layout':
+            return [[t[0], self.attrs['kv_length'], *t[2:]] for t in in_shapes[:len(self.outputs)]]
+        if op == 'context_topk_merge':
+            return list(in_shapes[:len(self.outputs)])
+        if op in self.context_layouts:
+            length = in_shapes[-1][1]  # 参照张量提供真实长度，不能将 padding 算作有效 KV
+            return [[t[0], length, *t[2:]] for t in in_shapes[:-1]]
+        if op == 'sp_residual_layout':
+            # 残差在本地区间和区间外分别以分片、逻辑全长视图表示，不额外搬运。
+            return [[*self.attrs['token_shape'], *a[2:]]]
+        if op == 'attention_input_layout':
+            return [[b, s, a[-1] * self.attrs['head_factor']]]
+        if op == 'attention_output_layout':
+            return [[b, s, a[-1] // self.attrs['head_factor']]]
         if op == "embedding":
             # embedding 查表：词表张量在 inputs[1]，输出仅按 (b, s) 展开到 hidden
             hidden = in_shapes[1][-1]
@@ -275,10 +292,15 @@ class IoOp(OperatorSpec):
         """视图类算子（zero_memory_kernel）零访存：reshape/transpose 等只是
         元数据变换，实际不搬数据。"""
         op = self.op_type
+        if op == 'embedding':
+            # 只读取本次查表行，而不是扫描全部词表；读表和写回精度可不同。
+            self._add_shape_dtype_info(in_shapes, in_dtypes, out_shapes, out_dtypes)
+            ids = math.prod(in_shapes[0]) * DTYPE_BYTES[in_dtypes[0]]
+            return int(ids + math.prod(out_shapes[0]) * (DTYPE_BYTES[in_dtypes[1]] + DTYPE_BYTES[out_dtypes[0]]))
         if op in self.zero_memory_kernel:
             return 0
         else:
             return super().infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)
     
     def infer_flops(self, in_shapes, ctx=None):
-            return 0
+        return 5 * math.prod(in_shapes[0]) if self.op_type == 'softmax' else 0

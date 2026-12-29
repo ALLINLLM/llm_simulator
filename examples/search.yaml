@@ -1,0 +1,26 @@
+# 离线示例：同一配置可用于 analyze、profile、search。时间上限为毫秒。
+model: examples/models/qwen2.5-7b-instruct
+hardware:
+  backend: h200
+framework:
+  name: vllm
+  parallel: {tp_size: 2, pp_size: 2}
+  max_model_len: 8192
+  batch: {max_num_seqs: 64, max_num_batched_tokens: 8192}
+  chunked_prefill: {enabled: true, chunk_size_tokens: 1024, pp_overlap: true}
+infer:
+  prefill: {num_requests: 8, input_tokens: 4096}
+  decode: {num_requests: 48, input_tokens: 4096}  # 可独立改成其他初始上下文长度
+  output_tokens: 256
+search:
+  mode: both   # colocated / disaggregated / both
+  world_size: [1, 8]  # 两池合计的物理 GPU 数范围，含所有副本
+  max_ttft_ms: 800
+  max_tpot_ms: 20
+  min_tps: 0
+  tp_sizes: [1, 2, 4]
+  pp_sizes: [1, 2, 4]
+  pcp_sizes: [1]
+  dcp_sizes: [1]
+  kv_bandwidth_gbps: 50  # 两池共享的有效 GB/s；不是 Gb/s
+  kv_latency_us: 10

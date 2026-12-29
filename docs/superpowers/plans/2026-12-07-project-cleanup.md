@@ -1,5 +1,7 @@
 # 项目清理与全保真恢复 实施计划（需求 18）
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 清理 HEAD 重构遗留的冗余/破损代码，恢复 DeepSeek 全保真建模与全部测试（≥157 例），使 wheel 打包完整、文档一致。

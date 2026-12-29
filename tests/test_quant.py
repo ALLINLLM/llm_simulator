@@ -1,6 +1,6 @@
 import pytest
-from llmsim.comm.quant import QuantSpec, DTYPE_BYTES
-from llmsim.model.stats import WeightComponent, WeightStats
+from llmsim.model.metadata import QuantSpec, DTYPE_BYTES
+from llmsim.model.statistics import WeightComponent, WeightStats
 
 FP8_CFG = {
     "quantization_config": {
@@ -21,10 +21,13 @@ def test_quant_spec_defaults_bf16():
     assert QuantSpec.from_config({}).method == "bf16"
     assert QuantSpec.from_config({"quantization_config": {"quant_method": "awq"}}).method == "int4"
 
-def test_bytes_for_includes_block_scale():
-    q = QuantSpec.from_config(FP8_CFG)
-    # 128*128 params -> 1 fp8 byte each + exactly one ue8m0 scale byte
-    assert q.bytes_for(128 * 128, "fp8") == pytest.approx(128 * 128 + 1.0)
+@pytest.mark.parametrize('dtype', ['fp8', 'fp8_e4m3', 'fp8_e5m2'])
+@pytest.mark.parametrize('fmt', ['ue8m0', 'fp32'])
+def test_bytes_for_includes_block_scale(dtype, fmt):
+    q = QuantSpec.from_config({'quantization_config': {**FP8_CFG['quantization_config'], 'scale_fmt': fmt}})
+    assert q.scale_dtype_for(dtype) == 'fp32'
+    assert q.bytes_for(128 * 128, dtype) == 128 * 128 + 4
+    assert q.bytes_for(128 * 128 + 1, dtype) == 128 * 128 + 1 + 8
 
 def test_bytes_for_fp4_expert():
     q = QuantSpec.from_config({})
@@ -76,3 +79,11 @@ def test_invalid_block_falls_back_none():
     q2 = QuantSpec.from_config(
         {"quantization_config": {"quant_method": "fp8", "weight_block_size": [-4, -4]}})
     assert q2.block is None
+
+
+def test_model_quantization_owns_spec_and_dtype_table():
+    from llmsim.model.metadata import dtypes, quant, ModelMeta
+    assert quant.QuantSpec is QuantSpec
+    assert dtypes.DTYPE_BYTES is DTYPE_BYTES
+    assert ModelMeta.__dataclass_fields__['quant'].default_factory is QuantSpec
+    assert 'int4' in dtypes.BLOCKED_DTYPES and 'int4' not in dtypes.ACTIVATION_QUANT_DTYPES

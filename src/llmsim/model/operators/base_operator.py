@@ -1,8 +1,8 @@
-# src/llmsim/graph/operators/base_operator.py
+# src/llmsim/model/operators/base_operator.py
 """OperatorSpec 基类与 Op 注册表：infer 三件套（shapes/flops/memory）统一入口。
 
 口径约定：FLOPs 计 MAC×2（乘加各算一次）；infer_memory 只算数据搬运
-（读输入 + 读权重 + 写输出，不含激活驻留），归 src/llmsim/graph/infershape.py。
+（读输入 + 读权重 + 写输出，不含激活驻留），由 Model 汇总。
 子类定义 kernel 字符串后经 __init_subclass__ 自动注册，create_operator 按
 ops_dtype 归类（_ops_dtype_for）选类构造。"""
 from __future__ import annotations
@@ -12,7 +12,8 @@ from abc import ABC, abstractmethod
 from typing import Any
 from functools import reduce
 
-from ...comm.quant import DTYPE_BYTES
+from ..metadata.dtypes import DTYPE_BYTES
+from .expert_load import ExpertLoad
 
 
 class OperatorSpec(ABC):
@@ -22,6 +23,7 @@ class OperatorSpec(ABC):
     name 唯一标识实例；更细的布局（如 qkv_proj）经 attrs["op_type"] 保留。
     """
     kernel: str = None
+    expert_load: ExpertLoad | None = None  # 仅当前展开的算子绑定本次路由的不可变统计
 
     def __init__(self, name: str, ops_dtype: str, inputs: list[str] | None = None,
                  outputs: list[str] | None = None, attrs: dict[str, Any] | None = None,
@@ -49,6 +51,18 @@ class OperatorSpec(ABC):
     @property
     def op_type(self) -> str:
         return str(self.attrs.get("op_type") or self.ops_dtype)
+
+    def output_dtype(self, index):
+        return self.attrs.get('output_dtype', 'bf16')
+
+    def bind_runtime(self, tensors, step):
+        source = self.attrs.get('expert_source')
+        if source and (tensor := tensors.get(source)) and tensor.expert_load is not None:
+            self.expert_load = tensor.expert_load
+            self.attrs.update(self.expert_load.as_attrs())
+
+    def output_load(self, name, shape, step):
+        return None
 
     def arity(self) -> tuple[int | None, int | None]:
         """(期望输入数, 期望输出数)；None 表示不约束。"""

@@ -1,5 +1,5 @@
 import pytest
-from llmsim.backends import GPU_CATALOG, list_backend_names
+from llmsim.backends import list_backend_names
 from llmsim.backends.catalog import load_gpu_catalog, get_gpu, load_cpu_overhead
 
 def test_presets_present():
@@ -33,3 +33,40 @@ def test_cpu_overhead_defaults():
     assert cpu.num_sched_cores == 8
     assert cpu.sched_step_seconds() == 50.0 / 1e6
     assert cpu.per_token_cpu_seconds() == 1.0 / 1e6
+
+
+def test_hardware_defaults_and_link_override():
+    from llmsim.backends import HardwareConfig
+    hw = HardwareConfig.from_dict({'cpu': {'us_per_token_cpu': 3}})
+    assert hw.backend == 'h200' and hw.cpu.sched_cost_us_per_step == 50
+    assert hw.cpu.us_per_token_cpu == 3 and HardwareConfig().cpu.us_per_token_cpu == 1
+    assert hw.link_bandwidth(get_gpu('b300')) == 1800
+    assert HardwareConfig(interconnect_bw_gbps=123).link_bandwidth(get_gpu('b300')) == 123
+    with pytest.raises(ValueError, match='topology'):
+        HardwareConfig(topology='unknown')
+    with pytest.raises(ValueError, match='interconnect'):
+        HardwareConfig(interconnect_bw_gbps=-1)
+
+
+def test_custom_catalog_requires_backends(tmp_path):
+    path = tmp_path / 'catalog.yaml'
+    path.write_text('devices: {}')
+    with pytest.raises(ValueError, match='backends'):
+        load_gpu_catalog(path)
+
+
+@pytest.mark.parametrize('key, value', [('num_sched_cores', 0), ('us_per_token_cpu', -1),
+                                       ('sched_cost_us_per_step', float('inf'))])
+def test_invalid_cpu_settings(key, value):
+    with pytest.raises(ValueError):
+        load_cpu_overhead(cpu={key: value})
+
+
+@pytest.mark.parametrize('data', ['hbm_utilization: 0', 'link_latency_us: -1', 'per_backend: {GPU: 2}',
+                                  'pp: {util_penalty: 0.9}'])
+def test_invalid_hardware_calibration(tmp_path, data):
+    from llmsim.backends import HardwareCalibration
+    path = tmp_path / 'hardware.yaml'
+    path.write_text(data)
+    with pytest.raises(ValueError):
+        HardwareCalibration.load(path)

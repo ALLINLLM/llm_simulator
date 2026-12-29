@@ -1,29 +1,16 @@
-utilization:
-  default: 0.6 # 算力计算效率
-  per_framework:
-    vllm: 0.6
-    sglang: 0.6
-  per_backend: {}
+# 非硬件策略。按框架名覆盖设备的通用算力利用率，具体设备的标定优先。
+framework_utilization: {}
 attention_coef: 1.0
-tp:
-  comm_coef: 0.06
 pp:
   util_penalty: 0.9
 fragmentation:
   kv_frag_ratio: 0.05
   act_overhead_ratio: 0.15
+  sp_activation_fraction: 0.5  # 估计激活中可由 SP 切分的部分，不含 KV 或权重
 decode_weights_bounded: true
 spec_decode:
   max_speedup: 3.0
 prefix_caching:
   save_ratio: 0.9
 parallel:
-  gather_coef: 2.0
-dtype_bytes:
-  bf16: 2
-  fp16: 2
-  fp32: 4
-  fp8: 1
-  int8: 1
-  int4: 0.5
-  fp4: 0.5
+  gather_coef: 1.0  # 已按层拆分 PCP 的 KV 和 DCP 的 Q/输出，不再用两倍激活代替

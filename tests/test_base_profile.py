@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from llmsim.backends import get_gpu, CpuOverheadSpec
-from llmsim.config.config import FrameworkConfig, InferConfig
+from llmsim.backends import get_gpu
+from llmsim.config.config import FrameworkConfig, InferConfig, SimConfig
 from llmsim.model.metadata import ModelMeta, extract_model_meta
 from llmsim.model.models import get_profile
 from llmsim.model.models.base import BaseArchProfile
@@ -47,6 +47,16 @@ def test_routes_to_base_profile_without_structure():
     assert p.spec is None and p.graph is None          # R28：不做结构搭建
 
 
+def test_analytic_ep_shards_only_experts_across_pcp():
+    cfg = dict(GLM_MOE, kv_lora_rank=16)
+    fw = FrameworkConfig(tp_size=2, pcp_size=2, ep_size=4)
+    prof = profile(cfg, fw)
+    ws = prof.weight_stats
+    expert = next(c.bytes for c in ws.components if c.name == 'routed_experts')
+    expected = (ws.total_bytes - expert) / 2 + expert / 4
+    assert compute_memory(prof, prof.meta, fw, get_gpu('h200')).weights_gb == pytest.approx(expected / 1e9)
+
+
 def test_analytic_weight_stats_dense():
     ws = profile(LLAMA).weight_stats
     h, inter, vocab = 128, 512, 1000
@@ -81,7 +91,7 @@ def test_kv_cache_gqa_formula():
         == pytest.approx(2.0 * 2 * 4 * 16 * 2.0)
 
 
-def test_estimate_flops_prefill_and_decode():
+def test_flop_components_prefill_and_decode():
     p = profile(LLAMA)
     ws = p.weight_stats
     dense_active = ws.active_excl_embed
@@ -89,21 +99,69 @@ def test_estimate_flops_prefill_and_decode():
     s, kv = 64, 128
     matmul = 2.0 * (dense_active + lm) * s
     attn = 2 * 4.0 * s * s * 8 * 16
-    assert p.estimate_flops(s, tp=1, ep=1) == pytest.approx(matmul + attn)
+    assert sum(p.flop_components(s, tp=1, ep=1)) == pytest.approx(matmul + attn)
     dec = 2.0 * (dense_active + lm) + 2 * 4.0 * 1 * kv * 8 * 16
-    assert p.estimate_flops(1, kv_len=kv, tp=1, ep=1) == pytest.approx(dec)
+    assert sum(p.flop_components(1, kv_len=kv, tp=1, ep=1)) == pytest.approx(dec)
 
 
-def test_estimate_flops_tp_ep_scaling():
+@pytest.mark.parametrize('framework,pcp,dcp,q_pre,h_pre,h_dec,kv_dec', [
+    ('vllm', 1, 4, 17, 2, 8, 33),
+    ('sglang', 1, 4, 17, 2, 8, 33),
+    ('sglang', 2, 1, 9, 4, 4, 129),
+])
+def test_analytic_attention_phase_layout(framework, pcp, dcp, q_pre, h_pre, h_dec, kv_dec):
+    fw = FrameworkConfig(framework=framework, tp_size=4, pcp_size=pcp, dcp_size=dcp)
+    p = profile(dict(LLAMA, num_key_value_heads=1), fw)
+    for tokens, kv, expected in [(17, None, 2 * 4 * q_pre * 17 * h_pre * 16),
+                                 (1, 129, 2 * 4 * kv_dec * h_dec * 16)]:
+        linear, attention = p.flop_components(tokens, kv_len=kv)
+        assert linear > 0 and attention == expected
+
+
+def test_analytic_calibration_only_changes_time():
+    p = profile(LLAMA)
+    fw = p.framework_conf
+    gpu = get_gpu('h200')
+    infer = InferConfig(17, 8)
+    def estimate(coef):
+        sc = SimConfig(framework=fw, infer=infer)
+        sc.calibration.update(attention_coef=coef, framework_utilization={'vllm': 1.0})
+        return compute_estimate(p, sc, gpu)
+
+    full, half = estimate(1), estimate(.5)
+    assert full.prefill_batch_flops == half.prefill_batch_flops
+    assert full.decode_flops_per_token == half.decode_flops_per_token
+    _, attention = p.flop_components(17)
+    saved = attention * full.prefill_batch / (2 * gpu.effective_tflops(fw.quant) * 1e12)
+    assert full.prefill_time_s - half.prefill_time_s == pytest.approx(saved, abs=1e-18)
+
+
+def test_sglang_analytic_projection_replication():
+    fw = FrameworkConfig(framework='sglang', tp_size=4, pcp_size=2)
+    cp = profile(LLAMA, fw)
+    base = profile(LLAMA, FrameworkConfig(framework='sglang', tp_size=4))
+    # 2 层，每层 4 个 128×128 矩阵，按 TP2 而非 TP4 切分；不增加 FFN 或 Norm。
+    matrices = 2 * 4 * 128 * 128
+    extra_bytes = matrices * (1 / 2 - 1 / 4) * 2
+    gpu = get_gpu('h200')
+    delta = (compute_memory(cp, cp.meta, fw, gpu).weights_gb
+             - compute_memory(base, base.meta, base.framework_conf, gpu).weights_gb)
+    assert delta * 1e9 == pytest.approx(extra_bytes)
+    for s, kv, q in [(16, None, 8), (17, None, 9), (1, 129, 1)]:
+        diff = cp.flop_components(s, kv)[0] - base.flop_components(s, kv)[0]
+        assert diff == 2 * matrices * (q / 2 - s / 4)
+
+
+def test_flop_components_tp_ep_scaling():
     """dense/lm ÷tp、attention ÷tp；experts ÷ep（ep==1 时随 MoE 层内 TP 切分）。"""
     p = profile(GLM_MOE)
-    serial = p.estimate_flops(64, tp=1, ep=1)
-    tp8 = p.estimate_flops(64, tp=8, ep=1)
+    serial = sum(p.flop_components(64, tp=1, ep=1))
+    tp8 = sum(p.flop_components(64, tp=8, ep=1))
     assert tp8 < serial
     assert tp8 == pytest.approx(serial / 8)   # 全部份额 ÷tp
-    ep8 = p.estimate_flops(64, tp=8, ep=8)
+    ep8 = sum(p.flop_components(64, tp=8, ep=8))
     assert ep8 == pytest.approx(tp8)          # experts ÷ep=8 与 ÷tp=8（回退）等价
-    ep_only = p.estimate_flops(64, tp=1, ep=8)
+    ep_only = sum(p.flop_components(64, tp=1, ep=8))
     assert ep_only < serial                   # experts ÷ep，dense/attn 不切分
     assert ep_only > tp8                      # dense/attn 仍全量，仅 experts ÷8
 
@@ -114,8 +172,7 @@ def test_compute_memory_and_estimate_work_without_graph():
     gpu = get_gpu("h200")
     mem = compute_memory(p, m, FrameworkConfig(tp_size=2), gpu)
     assert mem.weights_gb > 0 and mem.kv_cache_gb > 0 and mem.cards_needed >= 1
-    comp = compute_estimate(p, m, FrameworkConfig(tp_size=2), gpu,
-                            CpuOverheadSpec(), InferConfig(64, 32))
+    comp = compute_estimate(p, SimConfig(framework=p.framework_conf, infer=InferConfig(64, 32)), gpu)
     assert comp.prefill_flops > 0 and comp.decode_flops_per_token > 0
     assert comp.ttft_s > 0 and comp.tpot_ms > 0
 
@@ -128,8 +185,8 @@ def test_worker_engine_end_to_end(tmp_path):
     (d / "config.json").write_text(json.dumps(LLAMA))
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text(
-        f"model: \"{d}\"\nbackend: h200\n"
-        "framework: {name: vllm, tp_size: 2, quant: bf16}\n"
+        f"model: \"{d}\"\nhardware: {{backend: h200}}\n"
+        "framework: {name: vllm, parallel: {tp_size: 2}, quant: bf16}\n"
         "infer: {input_tokens: 64, output_tokens: 32}\n")
     out = tmp_path / "out"
     assert main(["analyze", "-c", str(cfg), "-o", str(out)]) == 0
@@ -147,8 +204,8 @@ def test_infershape_subcommand_reports_unavailable(tmp_path):
     (d / "config.json").write_text(json.dumps(LLAMA))
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text(
-        f"model: \"{d}\"\nbackend: h200\n"
-        "framework: {name: vllm, tp_size: 1, quant: bf16}\n"
+        f"model: \"{d}\"\nhardware: {{backend: h200}}\n"
+        "framework: {name: vllm, parallel: {tp_size: 1}, quant: bf16}\n"
         "infer: {input_tokens: 64, output_tokens: 32}\n")
     assert main(["infershape", "-c", str(cfg), "-o", str(tmp_path / "o")]) == 1
 
@@ -185,8 +242,7 @@ def test_example_models_memory_and_estimate(name):
     p = profile(m, FrameworkConfig(tp_size=8))
     gpu = get_gpu("h200")
     mem = compute_memory(p, m, FrameworkConfig(tp_size=8), gpu)
-    comp = compute_estimate(p, m, FrameworkConfig(tp_size=8), gpu,
-                            CpuOverheadSpec(), InferConfig(2048, 512))
+    comp = compute_estimate(p, SimConfig(framework=p.framework_conf, infer=InferConfig(2048, 512)), gpu)
     assert mem.weights_gb > 0 and mem.kv_cache_gb > 0
     assert comp.prefill_flops > 0 and comp.tpot_ms > 0
 
@@ -200,3 +256,13 @@ def test_example_models_end_to_end(tmp_path, yaml_name):
     payload = json.loads((out / "report.json").read_text())
     assert payload["model"]["weights"]["total_params"] > 0
     assert not (out / "graph.json").exists()          # base profile 无结构图
+
+
+def test_analytic_expert_work_is_based_on_pool_demand():
+    independent = profile(GLM_MOE, FrameworkConfig(tp_size=2, dp_size=4, ep_size=2))
+    shared = profile(GLM_MOE, FrameworkConfig(tp_size=2, dp_size=4, ep_size=8))
+    # 满批时每卡有效任务相同，驻留的专家数不同；尾批只计实际分发的任务。
+    assert sum(shared.flop_components(1)) == sum(independent.flop_components(1))
+    expert = next(c.active_params for c in shared.weight_stats.components if c.name == 'routed_experts')
+    partial = sum(shared.flop_components(1, pool_requests_per_local=5 / 2))
+    assert sum(shared.flop_components(1)) - partial == 2 * expert * (4 - 5 / 2) / 8
