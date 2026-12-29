@@ -5,7 +5,7 @@ site_url: https://allinllm.github.io/llm_simulator/
 
 repo_name: ALLINLLM/llm_simulator
 repo_url: https://github.com/ALLINLLM/llm_simulator
-edit_uri: edit/main/docs/
+edit_uri: edit/master/docs/
 
 docs_dir: docs
 

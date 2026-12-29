@@ -174,7 +174,7 @@ $$
 
 ## 5. 算例：8 张 H200 如何分配？
 
-复现 [示例配置](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) 中的 Qwen2.5-7B 模拟结果：
+复现 [示例配置](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/search.yaml) 中的 Qwen2.5-7B 模拟结果：
 
 ```bash
 .venv/bin/llmsim search -c examples/search.yaml --mode disaggregated -o out/pd-ratio
@@ -222,7 +222,7 @@ $$
 
 实际方案要满足 $N_P,N_D\ge1$ 且为整数，$N_Pg_P+N_Dg_D\le G$。若 P 为 TP4、D 为 TP2，实例比 3:1 对应 **12:2 即 6:1 的卡数比**，而不是 3:1。
 
-每次改变实例数或拓扑，都需要重新计算 Batch、TTFT 和 TPOT。当前[搜索实现](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/deploy/search)枚举候选整数对，而不是将连续目标直接四舍五入：
+每次改变实例数或拓扑，都需要重新计算 Batch、TTFT 和 TPOT。当前[搜索实现](https://github.com/ALLINLLM/llm_simulator/tree/master/src/llmsim/deploy/search)枚举候选整数对，而不是将连续目标直接四舍五入：
 
 1. 先检查并行合法性、显存、最大上下文、总卡数和 Decode 并发容量。
 2. 共享链路按每请求 $t_{KV}$ 毫秒建模。池级请求吞吐和系统输出吞吐为：

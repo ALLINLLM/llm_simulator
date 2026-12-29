@@ -11,7 +11,7 @@ llmsim analyze -c examples/analyze_local.yaml -o out/ascend/example
 llmsim profile -c examples/analyze_local.yaml -o out/ascend/example
 ```
 
-[analyze_local.yaml](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_local.yaml) 使用本地 Qwen2.5 配置、SGLang、TP2、PP1，显式指定 `quant: fp8`。这是模拟参数演示，**不能据此推断设备原生 FP8 支持**，也不代表 SGLang 在该环境已验证。用 BF16 作基线时，另存以下场景为 `ascend-bf16.yaml`：
+[analyze_local.yaml](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_local.yaml) 使用本地 Qwen2.5 配置、SGLang、TP2、PP1，显式指定 `quant: fp8`。这是模拟参数演示，**不能据此推断设备原生 FP8 支持**，也不代表 SGLang 在该环境已验证。用 BF16 作基线时，另存以下场景为 `ascend-bf16.yaml`：
 
 ```yaml
 model: examples/models/qwen2.5-7b-instruct
@@ -49,8 +49,8 @@ Profile 中 `Matrix Core` 可理解为矩阵计算路径，`Vector Core` 为向�
 ## 3. 适配本地环境
 
 1. 确认实际 SKU、可用显存、精度与设备间连接，先用可信的 BF16/FP16 工作负载对齐。检查 `report.json` 的 `gpu.name`、`framework.quant`、`memory.fits_single` 和 `warnings`。
-2. 复制[硬件目录](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/gpu_backends.yaml) 的 `910b` 条目，保持顶层 `backends`。直接填写实测或已确认的参数；当前 `peak_profile` 只内置 AMD / NVIDIA 模板，不要指定不存在的 Ascend 模板。
+2. 复制[硬件目录](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/backends/gpu_backends.yaml) 的 `910b` 条目，保持顶层 `backends`。直接填写实测或已确认的参数；当前 `peak_profile` 只内置 AMD / NVIDIA 模板，不要指定不存在的 Ascend 模板。
 3. 用 `--gpu-yaml` 指定该表，以 `hardware.calib_yaml` 调整矩阵、内存和互联效率。若录入的已是有效带宽，注意不要再重复施加相同折扣。
 4. `gen-deploy` 只产生通用引擎模板，不处理 CANN、设备可见性、厂商插件、HCCL、跨机网络或特定权重格式。部署前在目标环境逐项确认，不能把 `search` 的可行配置当成兼容性清单。
 
-实现：[统一设备规格](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/spec.py) · [算子计时](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/timing.py) · [加载器](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/catalog.py)。
+实现：[统一设备规格](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/backends/spec.py) · [算子计时](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/sim/timing.py) · [加载器](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/backends/catalog.py)。

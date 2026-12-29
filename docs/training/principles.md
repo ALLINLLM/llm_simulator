@@ -10,7 +10,7 @@
 
 **Decode（逐步生成）** 每条活跃序列通常每步生成一个新 token。即使本步只增加一行查询，也可能需要读取很长的历史 KV。并发低时，一次搬入权重只服务少量新 token，访存容易成为瓶颈。大批量、量化、稀疏注意力都可能改变这个判断，不能把两个阶段固定归为某一种瓶颈。
 
-以[课程基线](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml)为例：
+以[课程基线](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/search.yaml)为例：
 
 - 输入长度 ISL 为 4096，块宽 1024，单批 token 预算 8192，最多同时处理 `8192 / 1024 = 8` 条请求。恰好有 8 条 Prefill 请求，首批要依次完成 4 个块。
 - 输出长度 OSL 为 256。Decode 初始上下文 4096，模拟器以 `4096 + floor(256/2) = 4224` 近似平均可见历史。48 条活跃序列一起前进一步，不是每步重新输入 4224 个查询 token。
@@ -86,7 +86,7 @@ KV 预留 = 14,336 × 8192 × 64 × 1 / 10^9 = 7.5162 GB
 
 假设有 256 个路由专家，单个 token 无放回选择 8 个，不同 token 独立且均匀。5 个 token 共形成 40 个路由任务，但预计命中的不同专家只有 `256 × [1 − (1 − 8/256)^5] ≈ 37.58` 个。重复命中同一个专家，仍要做多次计算，却不一定要在同一批次中反复读整份权重。
 
-加上一个每条请求都会用到的共享专家，采用[跨 DP 的 EP8 示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_shared_ep.yaml)：
+加上一个每条请求都会用到的共享专家，采用[跨 DP 的 EP8 示例](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_shared_ep.yaml)：
 
 - **容量**：融合共享专家后，每卡按 `ceil((256 + 1) / 8) = 33` 个槽位常驻，补齐的空槽位不会命中。
 - **计算**：每卡平均 `5 × (8+1) / 8 = 5.625` 个有效任务；缓冲区需要整数行，分配 6 行。不能把 6 当作有效任务数，也不能再乘 DP。
