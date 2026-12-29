@@ -10,7 +10,7 @@ llmsim 是一个不下载模型权重、不启动推理引擎的静态建模工�
 - HBM 访存量；
 - TP、PP、DP、EP、SP、PCP、DCP 通信；
 - TTFT、TPOT、TPS、RPS；
-- 合部署与 Prefill/Decode 分离部署；
+- Prefill/Decode 分离部署；
 - 不同 GPU/NPU 设备和并行策略的部署候选。
 
 !!! warning "静态估算边界"

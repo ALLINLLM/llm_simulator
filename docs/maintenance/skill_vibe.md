@@ -36,7 +36,7 @@ llmsim 是一个静态大模型推理与部署模拟器。它读取模型 `confi
 - FP8、FP4、INT8、INT4、BF16、FP16 及混合组件精度；
 - GPU/NPU 设备目录、CPU 调度开销和互联带宽；
 - `analyze`、`infershape`、`profile`、`search` 和 `gen-deploy` 工作流；
-- 合部署与 Prefill/Decode 分离部署的自动候选搜索。
+- 部署与 Prefill/Decode 分离部署的自动候选搜索。
 
 ### 2.2 明确不属于项目的能力
 

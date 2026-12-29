@@ -43,7 +43,7 @@
 | Profile 与热点 | 只有模型总时间，难以追到瓶颈；固定列号和集中式通信计费容易漂移 | 字典记录同时定义列名和值；算子实现 `infer_traffic()`。保留 PP 接收端本地耗时、端到端去重。按列名回读 Excel。见 [Profile 测试](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_profile.py)、[通信测试](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_comm_operators.py)。 |
 | SP、PCP、DCP | 曾把不同并行都当作全局序长除数，漏掉缓存、索引器和采样通信 | SP 仅改符合条件的子序列；CP 依赖真实数据边界。分开当前 KV 写入、历史读取、Top-K、Q、LSE、输出校正和采样恢复。见第 5 节。 |
 | 需求 30：分块、PP 与阶段负载 | 串行累加不能表示流水重叠；同一并发和输入长度不能表示独立 P/D 压测 | 商余分配 PP 层，逐块按实际累计 KV 计算阻塞式流水线；`infer.prefill`、`infer.decode` 独立解析。保留全部请求和首批两种 FLOPs 口径。见 [流水测试](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_pipeline.py)、[计算测试](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_compute.py)。 |
-| 需求 30：部署搜索与 PD | 只按总卡数或四舍五入实例比，可能违反容量、延迟或网络约束 | 分别枚举合部署、分离部署的整数实例及拓扑，保留五个目标和筛除原因；增加目标/实际实例比、卡数比、供需比及三侧容量利用率。见 [搜索测试](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_search.py)。 |
+| 需求 30：部署搜索与 PD | 只按总卡数或四舍五入实例比，可能违反容量、延迟或网络约束 | 分别枚举部署、分离部署的整数实例及拓扑，保留五个目标和筛除原因；增加目标/实际实例比、卡数比、供需比及三侧容量利用率。见 [搜索测试](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_search.py)。 |
 | 需求 31–32：FP8 与计费精度 | FP8 权重 Scale 错随权重使用 FP8，输出 dtype 被误当成硬件吞吐档位 | FP8 系运行时 Scale 统一 FP32，未知块形状不虚构维度；区分存储、计算档位与累加精度。见 [量化测试](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_quant.py)、[量化算子测试](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_quant_ops.py)。 |
 | 最近一次 CP 复核 | 起初只改 Attention 头数，仍按物理 TP 切所有投影，进入 Attention 才缩短查询；未表示 SGLang FFN 行恢复 | 将分行提前到投影前，按 Attention TP 建实际权重、Scale、O 归约；加入 FFN/EP 边界及分组 O，取消 Profile 二次缩放。见 [MLA/V4 回归](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_deepseek_layers.py)、[阶段图回归](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_infershape.py)。 |
 
@@ -144,7 +144,7 @@ actual_p_per_d = Np/Nd                 pd_balance_ratio = actual_p_per_d / targe
 Rp = Np×μp                             Rd = Nd×μd
 tKV_ms = KV字节/(有效GB/s×10^6) + 启动μs/1000
 Rkv = 1000/tKV_ms                      RPS分离 = min(Rp, Rd, Rkv)
-RPS合部署 = 1/(1/Rp + 1/Rd)             TPS = RPS×OSL
+RPS部署 = 1/(1/Rp + 1/Rd)             TPS = RPS×OSL
 ```
 
 `TTFTp` 是单实例 Prefill 一批的服务时间，不是 SLA 上限或包含排队和传输的搜索 TTFT。ISL 通过服务时间体现，若用输入、输出 TPS 代换则显式出现 `ISL/OSL`。实例比不等于物理卡比；连续目标不能直接取整。平衡度小于 1 表示 P 供给不足，大于 1 表示 D 较慢。三侧容量利用率为 `RPS分离/对应资源RPS`，不是 GPU 利用率。搜索以最后一波 Prefill 为准，分离时另加交接成本。详见 [PD 配比推导](../feature/parallel/pd-instance-ratio-zh.md)与[搜索说明](../feature/search/README.md)。
@@ -205,7 +205,7 @@ PY
 
 - `hardware` 是场景中设备相关输入的唯一位置。[后端](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/backends/hardware.py) 持有 `HardwareConfig`、CPU、互联与设备标定；[配置包](https://github.com/ALLINLLM/llm_simulator/tree/master/src/llmsim/config) 负责框架、推理负载、场景策略与组合。旧顶层硬件键直接报错。YAML 并行设置只读 `framework.parallel`，不再解析 `cp_mode`、`cp_size`、`sp_size` 别名。详见[迁移表](../feature/README.md#python-导入迁移表)。
 - `sc.hardware.calibration` 与 `sc.calibration` 互不覆盖，`sc.hardware.link_bandwidth(gpu)` 供图计时、解析估算与搜索使用。`search.kv_bandwidth_gbps` 是跨池交接假设，不复用卡间带宽。报告 `compute.hardware` 与模型快照包含 CPU 和生效的设备校准值。
-- [培训讲义](../training/README.md) 配套[自定义设备场景](../training/lab/scene.yaml)。只将 HBM 利用率从 0.80 降至 0.40，首块图一致，TPOT 从 3.5971 变为 7.0357 ms。只降低跨池带宽，最高 TPS 方案从分离变为合部署。两项均是敏感性实验，不是设备压测。
+- [培训讲义](../training/README.md) 配套[自定义设备场景](../training/lab/scene.yaml)。只将 HBM 利用率从 0.80 降至 0.40，首块图一致，TPOT 从 3.5971 变为 7.0357 ms。只降低跨池带宽，最高 TPS 方案从分离变为部署。两项均是敏感性实验，不是设备压测。
 - 当前工作树 7 组分析和报表、2 组搜索、1 份展开图对照迁移前：22 份 JSON 除新增硬件快照字段和移除 `cp_mode`、`cp_size` 外一致，7 份 Excel 的两张工作表逐单元格一致。H200 上 V4.1、Kimi 示例超容，不作可部署基线。离线构建 wheel 并从独立目录导入，确认两个包的 4 份 YAML 可用，以上对账通过。
 - 本轮回归 **514 passed，19 subtests passed**。复跑培训实验和 16 份示例分析（V4 用本地配置副本），其中 8 份 `fits_single=false`，属于容量告警，不能按命令退出码判断是否可部署。
 
