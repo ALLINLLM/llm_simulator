@@ -1,10 +1,13 @@
 # examples/analyze_parallel.yaml
 model: "examples/models/qwen2.5-7b-instruct"
-backend: h200
-hardware: {interconnect_bw_gbps: 900, topology: nvlink}
+hardware:
+  backend: h200
+  interconnect_bw_gbps: 900
+  topology: nvlink
 framework:
   name: vllm
-  parallel: {tp_size: 4, pp_size: 1, dp_size: 2, cp_size: 4, cp_mode: dcp}   # world=16, total_cards=32
+  # 4 个 KV 头分给 TP=4 后无冗余副本，不能再切 DCP。SP 复用 TP，合计 8 卡。
+  parallel: {tp_size: 4, pp_size: 1, dp_size: 2, enable_sp: true, sp_min_tokens: 128}
   sampling: {temperature: 0.6, reasoning_tokens: 0, beam_width: 1}
   batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
 infer: {input_tokens: 2048, output_tokens: 512}

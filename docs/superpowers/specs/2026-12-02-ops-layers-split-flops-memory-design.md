@@ -1,5 +1,7 @@
 # 需求 16+17 设计：运算符拆分为少量 ops_dtype + infer 三件套入类 + 评估从 LayerSpec 权重取数
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 > 日期：2026-12-02 | 状态：design v1
 > 范围：单独一个 spec + 一个 plan 串行执行（Part A 拆分/归类/类内 infer → Part B 评估接入）
 

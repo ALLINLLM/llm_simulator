@@ -1,7 +1,7 @@
 # tests/test_moe_layer.py
 import pytest
 
-from llmsim.model.layers.base_layer import MixtureOfExpertsLayer, WeightSpec
+from llmsim.model.layers import MixtureOfExpertsLayer, WeightSpec
 from llmsim.model.metadata import extract_model_meta
 
 
@@ -41,14 +41,13 @@ def test_shared_experts_fused_not_double_counted():
 
 
 def test_op_specs_selects_experts_first():
-    """R27：先对专家选择（topk），再走分组专家计算；fp8 权重自动插 quant 对。"""
+    """R27：先对专家选择（topk），再走分组专家计算；fp8 权重自动插 quant 对。
+    EP 关闭时无 dispatch/combine（仅 ep_size>1 时插入）。"""
     ops = layer().op_specs()
-    assert [o.op_type for o in ops] == ["dispatch", "topk", "act_quant",
-                                        "moe_gateup", "silu_mul", "act_quant",
-                                        "moe_down", "moe_reduce", "combine"]
-    dsp, tk, gq_x, gq, _act, dq_x, down, _red, cmb = ops
-    assert dsp.inputs == ["x"] and dsp.outputs == ["x_dispatched"]
-    assert cmb.inputs == ["y"] and cmb.outputs == ["y"]
+    assert [o.op_type for o in ops] == ["topk", "unsqueeze", "expand",
+                                        "act_quant", "moe_gateup", "silu_mul",
+                                        "act_quant", "moe_down", "moe_reduce"]
+    tk, _unsq, _exp, gq_x, gq, _act, dq_x, down, _red = ops
     assert tk.inputs == ["routing"]
     assert tk.outputs == ["moe_moe_topk_weights", "moe_moe_topk_ids"]
     assert gq.kernel == "quant_group_matmul"
@@ -65,11 +64,11 @@ def test_op_specs_selects_experts_first():
 
 def test_scale_bound_on_weights_with_quant():
     """R25：scale 随 weight 管理（WeightSpec.scale_dims），由层绑定。"""
-    from llmsim.comm.quant import QuantSpec
+    from llmsim.model.metadata import QuantSpec
     lay = layer(quant=QuantSpec(method="fp8", block=(128, 128), scale_bytes=1.0))
     w13, w2 = lay.weight
-    assert w13.scale_dims == [8, 1, 1] and w13.scale_dtype == "fp8"
-    assert w2.scale_dims == [8, 1, 1]
+    assert w13.scale_dims == w2.scale_dims == [8, 1, 1]
+    assert w13.scale_dtype == w2.scale_dtype == "fp32"
 
 
 def test_matmul_topk_flops():
@@ -89,7 +88,7 @@ def test_generic_moe_builder_graph_infers_clean():
         "num_local_experts": 8, "num_experts_per_tok": 2, "moe_intermediate_size": 32,
     })
     g = build_graph(meta, tp_size=2)
-    from llmsim.graph.infershape import infer_shapes
+    from llmsim.model.execution import infer_shapes
     issues = infer_shapes(g, batch=2, seq=16)
     assert [i for i in issues if i.level == "error"] == []
     types = [o.op_type for o in g.operators]

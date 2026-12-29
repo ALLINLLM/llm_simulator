@@ -1,10 +1,10 @@
 import json
 from helpers import build_graph
-from llmsim.graph.infershape import infer_shapes
+from llmsim.model.execution import infer_shapes
 from llmsim.graph.dump import graph_to_dict, dump_json, dump_dot
-from llmsim.graph import Graph
+from llmsim.model.structure import Graph
 from llmsim.model.layers import LayerSpec
-from llmsim.model.modelspec import ModelSpec
+from llmsim.model.structure import ModelSpec
 from llmsim.model.operators import create_operator as create_operator_
 from llmsim.model.metadata import ModelMeta
 
@@ -20,6 +20,24 @@ def test_graph_dict_structure(tmp_path):
     d = graph_to_dict(g)
     assert "operators" in d and "tensors" in d and "model" in d
     assert d["tp_size"] == 1
+
+def test_export_uses_model_step_counts_without_profile():
+    from llmsim.model.execution import execution_graph
+    from llmsim.model.statistics import compute_flops_graph
+    from llmsim.model.execution import ExecutionContext
+
+    g = build_graph(meta(), tp_size=2)
+    assert all('work' not in op for op in graph_to_dict(g)['operators'])
+    step = ExecutionContext.create(g.spec.parallel, prefill=True, batch=2, width=8, kv=16, repeats=3)
+    view = execution_graph(g, step)
+    exported = graph_to_dict(view)
+    assert exported['execution']['repeats'] == 3
+    assert exported['execution']['global_kv'] == 16
+    assert sum(op['work']['flops'] for op in exported['operators']) == compute_flops_graph(view)
+    edge = next(op for op in exported['operators'] if op['op_type'] == 'allreduce')
+    assert edge['work']['calls'] == 3
+    assert edge['work']['wire'] == 3 * 2 * 8 * 64 * 2
+
 
 def test_graph_tensors_producer_consumers_connected():
     g = build_graph(meta(), tp_size=1)

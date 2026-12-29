@@ -1,16 +1,27 @@
+"""部署性能估算：FLOPs → TTFT / TPOT / 吞吐。
+
+从 ArchProfile（graph 驱动或解析公式）取 FLOPs，除以校准后的有效算力，
+再叠加通信、CPU 调度、权重流式带宽下限与投机解码加速，得到单次推理的
+核心时间指标。硬件与场景校准分别从 SimConfig 的 hardware.calibration 和 calibration 读取。
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..backends import CpuOverheadSpec, GPUSpec
-from ..graph.infershape import compute_flops_graph, graph_flops_by_kind, infer_shapes
-from ..model.metadata import DTYPE_BYTES, ModelMeta
-from .memory import load_calibration
-from ..config.config import FrameworkConfig, InferConfig
+from ..backends import GPUSpec, HardwareConfig
+from ..model.statistics import request_flops, step_work
+from ..model.execution import ExecutionContext
+from .calibration import utilization, decode_speedup, cpu_step_seconds
+from .pipeline import StageTime, critical_path
+from .workload import schedule
+from ..config import SimConfig
 
 
 @dataclass
 class ComputeResult:
+    """单次推理（1 request prefill + batch decode）的估算结果，时间单位为秒/毫秒。"""
+
     prefill_flops: int
     decode_flops_per_token: float
     prefill_time_s: float
@@ -19,180 +30,124 @@ class ComputeResult:
     ttft_s: float
     tpot_ms: float
     gpu_bound: bool
+    hardware: HardwareConfig
     reasoning_tokens: int = 0
     answer_tokens: int = 0
     think_time_s: float = 0.0
     answer_time_s: float = 0.0
-    hardware: object = None
     comm_time_s: float = 0.0
+    prefill_input_tokens: int = 0
+    decode_input_tokens: int = 0
+    prefill_requests: int = 0
+    decode_requests: int = 0
+    prefill_batch: int = 0
+    decode_batch: int = 0
+    prefill_batch_flops: int = 0
+    prefill_serial_ms: float = 0.0
+    pp_overlap_ms: float = 0.0
 
 
-def _utilization(fw: FrameworkConfig, gpu: GPUSpec, calib: dict) -> float:
-    util = calib.get("utilization", {})
-    base = float(util.get("default", 0.45))
-    base = float(util.get("per_framework", {}).get(fw.framework, base))
-    base = float(util.get("per_backend", {}).get(gpu.name, base))
-    if fw.parallel.pp_size > 1:
-        base *= float(calib.get("pp", {}).get("util_penalty", 0.9))
-    return base
+def compute_estimate(archprofile_obj: "ArchProfile", sc: SimConfig, gpu: GPUSpec,
+                     *, phases=None) -> ComputeResult:
+    """核心估算入口：prefill/decode FLOPs + 时间指标 + 吞吐 + TTFT/TPOT。
 
-
-def _bw(meta, fw, gpu, hardware) -> float:
-    if hardware is not None and hardware.interconnect_bw_gbps > 0:
-        return hardware.interconnect_bw_gbps
-    return gpu.interconnect_bw_gbps
-
-
-def _comm_seconds(meta, fw, gpu, hardware, calib, tokens: int) -> float:
-    par = fw.parallel
-    if par.cp_size > 1 and par.cp_mode in ("dcp", "pcp"):
-        div = par.cp_size
-    else:
-        return 0.0
-    coef = float(calib.get("parallel", {}).get("gather_coef", 2.0))
-    b = max(int(tokens), 1) * meta.hidden_size * DTYPE_BYTES.get(fw.quant, 2.0)
-    comm_bytes = coef * b * (div - 1) / div
-    bw = _bw(meta, fw, gpu, hardware)
-    return comm_bytes / (bw * 1e9) if bw > 0 else 0.0
-
-
-def _graph_flops(graph: "Graph", tokens: int, kv_len: int | None = None,
-                 tp: int = 1, ep: int = 1, calib: dict | None = None) -> float:
-    """graph 驱动单 request 单卡 FLOPs（req 17 / Task 5）。
-
-    build_graph(meta, tp_size=tp, expand=False) → infer_shapes（fresh 图）→
-    compute_flops_graph(tp=, ep=)（内部已完成 ÷tp/÷ep，调用方不再除）。
-    attention_coef 校准仅作用于 attention 部分。
+    有算子明细时采用首批的关键路径，否则使用模型级近似。TPOT 是整批同步
+    前进一步的延迟；只有吞吐乘活跃序列数，不把延迟除以 batch。
     """
-    calib = calib or {}
-    infer_shapes(graph, batch=1, seq=max(int(tokens or 1), 1))
-    a_coef = float(calib.get("attention_coef", 1.0))
-    total = compute_flops_graph(graph, tokens=tokens, kv_len=kv_len, tp=tp, ep=ep)
-    attn = graph_flops_by_kind(graph, tokens=tokens, kv_len=kv_len,
-                               tp=tp, ep=ep).get("attention", 0.0)
-    return float(total - attn + a_coef * attn)
-
-
-def _profile_flops(prof: "ArchProfile", tokens: int, kv_len: int | None,
-                   tp: int = 1, ep: int = 1, calib: dict | None = None) -> float:
-    """R28：有 graph 走图驱动；BaseArchProfile（graph=None）走参数化解析。"""
-    graph = getattr(prof, "graph", None)
-    if graph is None:
-        a_coef = float((calib or {}).get("attention_coef", 1.0))
-        return float(prof.estimate_flops(tokens, kv_len=kv_len, tp=tp, ep=ep,
-                                         attention_coef=a_coef))
-    return _graph_flops(graph, tokens, kv_len, tp, ep, calib)
-
-
-def _flops_prefill(prof: "ArchProfile", input_tokens: int, num_requests: int, calib: dict,
-                   tp: int = 1, ep: int = 1) -> int:
-    """prefill：单 request 每 GPU * request 数。"""
-    per_req = _profile_flops(prof, max(int(input_tokens), 1), None, max(tp, 1), max(ep, 1), calib)
-    return int(per_req * max(int(num_requests), 1))
-
-
-def _flops_decode_token(prof: "ArchProfile", calib: dict, tp: int = 1, kv_len: int = 1,
-                        ep: int = 1) -> float:
-    """decode 每 token：单 token 每 request 每 GPU。"""
-    return _profile_flops(prof, 1, max(kv_len, 1), max(tp, 1), max(ep, 1), calib)
-
-
-def compute_estimate(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: FrameworkConfig, gpu: GPUSpec,
-                     cpu: CpuOverheadSpec, infer: InferConfig, calib: dict | None = None,
-                     mem=None, hardware=None) -> ComputeResult:
-    calib = calib or load_calibration()
-    if hardware is None:
-        hardware = getattr(fw, "hardware", None)
-    util = _utilization(fw, gpu, calib)
+    fw, infer, hardware, calib = sc.framework, sc.infer, sc.hardware, sc.calibration
+    util = utilization(sc, gpu)
     tflops = gpu.effective_tflops(fw.quant) * util * 1e12
 
     par = fw.parallel
-    dp = max(par.dp_size, 1)
-    cp = max(par.cp_size, 1)
-    ep = max(par.ep_size, 1)
-
-    num_req = fw.batch.num_requests
-    input_tokens = infer.input_tokens
-    output_tokens = infer.output_tokens
-
-    smp = fw.sampling
-    reasoning_tokens = max(int(getattr(smp, "reasoning_tokens", 0)), 0)
-    system_tokens = max(int(getattr(smp, "system_tokens", 0)), 0)
-    answer_tokens = output_tokens
-    prefill_input = input_tokens + system_tokens + reasoning_tokens
-
-    eff_input = prefill_input
-    if fw.prefix_caching.enabled:
-        save = float(calib.get("prefix_caching", {}).get("save_ratio", 0.9))
-        eff_input = max(1, int(prefill_input * (1 - fw.prefix_caching.prefix_hit_ratio * save)))
-
-    num_req_replicas = max(1, -(-num_req // dp))  # ceil per-replica request subset
-    eff_batch = min(num_req_replicas, fw.batch.max_num_seqs) or 1
-
-    prefill_flops = _flops_prefill(archprofile_obj, eff_input, num_req_replicas, calib,
-                                   tp=par.tp_size, ep=ep)
-    if par.cp_mode in ("dcp", "pcp"):
-        prefill_flops = int(prefill_flops / cp)
-
-    kv_base = input_tokens + system_tokens
-    # decode 用平均 KV 长度（摊薄首 token 后的均值），至少 1
-    per_tok = _flops_decode_token(archprofile_obj, calib, tp=par.tp_size,
-                                  kv_len=max(kv_base + output_tokens // 2, 1), ep=ep)
-    if par.cp_mode == "dcp":
-        per_tok = per_tok / cp
-
-    prefill_time_s = prefill_flops / tflops
-    comm_prefill = _comm_seconds(meta, fw, gpu, hardware, calib, eff_input)
-    prefill_time_s += comm_prefill
-
-    t_gpu_decode_step = per_tok * eff_batch / tflops
-    comm_decode = _comm_seconds(meta, fw, gpu, hardware, calib, eff_batch)
-    t_gpu_decode_step += comm_decode
-    t_cpu_decode_step = cpu.per_token_cpu_seconds() * eff_batch + cpu.sched_step_seconds()
-    decode_step_time_s = max(t_gpu_decode_step, t_cpu_decode_step)
-    gpu_bound = t_gpu_decode_step >= t_cpu_decode_step
-
-    if calib.get("decode_weights_bounded", True):
-        param_bytes = archprofile_obj.weight_stats.total_params * DTYPE_BYTES.get(fw.quant, 2.0) / fw.tp_size / max(fw.pp_size, 1)
-        t_stream = param_bytes / (gpu.mem_bw_gbps * 1e9)
-        decode_step_time_s = max(decode_step_time_s, t_stream * eff_batch)
-        if decode_step_time_s >= t_cpu_decode_step:
-            gpu_bound = True
-
-    if fw.spec_decode.enabled:
-        hr = fw.spec_decode.draft_hit_rate
-        max_speedup = float(calib.get("spec_decode", {}).get("max_speedup", 3.0))
-        speedup = min(max(1.0, hr * fw.spec_decode.num_spec_tokens), max_speedup)
-        decode_step_time_s /= speedup
-
-    per_req_decode = decode_step_time_s / eff_batch
-    throughput_tps = dp * eff_batch / max(decode_step_time_s, 1e-12)  # DP replicas in parallel
-
-    chunk = fw.chunked_prefill.chunk_size_tokens if fw.chunked_prefill.enabled else eff_input
-    first_chunk_flops = _flops_prefill(archprofile_obj, min(chunk, eff_input), max(num_req_replicas, 1), calib,
-                                       tp=par.tp_size, ep=ep)
-    first_chunk_time = first_chunk_flops / tflops
-    queue_wait = first_chunk_time * max(0, num_req_replicas - 1)
-    ttft_s = first_chunk_time + queue_wait
-
-    if reasoning_tokens > 0:
-        think_flops = _flops_prefill(archprofile_obj, max(1, system_tokens + reasoning_tokens),
-                                     max(num_req_replicas, 1), calib, tp=par.tp_size, ep=ep)
-        think_time_s = think_flops / tflops
-        ans_flops = _flops_prefill(archprofile_obj, prefill_input, max(num_req_replicas, 1), calib,
-                                   tp=par.tp_size, ep=ep)
-        answer_time_s = (ans_flops - think_flops) / tflops
+    archprofile_obj.validate_parallel(archprofile_obj.meta, par)
+    input_tokens, num_req = infer.resolve(fw, prefill=True)
+    decode_input, decode_requests = infer.resolve(fw, prefill=False)
+    reasoning_tokens = max(fw.sampling.reasoning_tokens, 0)
+    system_tokens = max(fw.sampling.system_tokens, 0)
+    answer_tokens = infer.output_tokens
+    if phases:
+        pre, dec = phases
+        prefill, decode = pre.steps, dec.steps[0]
     else:
-        think_time_s = answer_time_s = 0.0
+        *prefill, decode = schedule(fw, infer, calib)
+    pre_batch, eff_batch = prefill[0].batch, decode.batch
+    attention_coef = float(calib.get('attention_coef', 1.0))
+
+    def compute_seconds(work):
+        return (work.flops + work.attention_flops * (attention_coef - 1)) / tflops
+
+    if phases:
+        prefill_flops, per_tok = pre.work.flops, dec.work.flops / eff_batch
+        serial_s = pre.device_ms / 1000
+        prefill_time_s, decode_step_time_s = pre.e2e_ms / 1000, dec.e2e_ms / 1000
+        gpu_bound = not dec.cpu_wait_ms
+        # 链路服务时间去重，但不扣除 PP 重叠；不是墙钟时间。
+        comm_prefill, comm_decode = (phase.link_ms / 1000 for phase in phases)
+    else:
+        bw = hardware.link_bandwidth(gpu)
+        gather = float(calib.get('parallel', {}).get('gather_coef', 1.0))
+
+        def communication_seconds(work):
+            if not work.wire:
+                return 0.0
+            if bw <= 0:
+                raise ValueError('多卡通信需要正数的互联带宽')
+            return (work.wire + work.cp_wire * (gather - 1)) / (bw * 1e9)
+
+        # 无逐算子计时时，对相同的模型工作量做均衡 stage 近似。
+        chunks = []
+        comm_prefill = prefill_flops = serial_s = 0.0
+        for step in prefill:
+            work = step_work(archprofile_obj, fw, step)
+            prefill_flops += work.flops
+            comm = communication_seconds(work)
+            comm_prefill += comm
+            elapsed = compute_seconds(work) + comm
+            serial_s += elapsed
+            if par.pp_size > 1 and fw.chunked_prefill.enabled and fw.chunked_prefill.pp_overlap:
+                boundary = work.pp_wire / (bw * 1e9) if work.pp_wire else 0.0
+                local = (elapsed - boundary) / par.pp_size
+                send = boundary / (par.pp_size - 1)
+                chunks.append([StageTime(local, 0, 0, send if i < par.pp_size - 1 else 0)
+                               for i in range(par.pp_size)])
+        prefill_time_s = sum(critical_path(chunks)) if len(chunks) > 1 else serial_s
+        work = step_work(archprofile_obj, fw, decode)
+        per_tok = work.flops / eff_batch
+        comm_decode = communication_seconds(work)
+        device = compute_seconds(work) + comm_decode
+        if calib.get('decode_weights_bounded', True):
+            param_bytes = archprofile_obj.active_weight_bytes(fw.quant, par, decode.pool_batch)
+            device = max(device, param_bytes / (gpu.mem_bw_gbps * 1e9))
+        host = cpu_step_seconds(hardware.cpu, eff_batch)
+        gpu_bound = device >= host
+        decode_step_time_s = max(device, host) / decode_speedup(fw, calib)
+
+    total_prefill_flops = int(request_flops(archprofile_obj, fw, prefill, prefill_flops, num_req))
+    prefill_flops = int(prefill_flops)
+    throughput_tps = min(decode_requests, par.dp_size * eff_batch) / max(decode_step_time_s, 1e-12)
+    think_time_s = answer_time_s = 0.0
+    if reasoning_tokens:
+        # 仅用于展示思考和回答的算力时间分解，不影响实际阶段调度。
+        def prefix_seconds(width):
+            step = ExecutionContext.create(par, prefill=True, batch=pre_batch, width=width,
+                                           pool_batch=prefill[0].pool_batch)
+            return compute_seconds(step_work(archprofile_obj, fw, step))
+
+        think_time_s = prefix_seconds(system_tokens + reasoning_tokens)
+        answer_time_s = prefix_seconds(input_tokens + system_tokens + reasoning_tokens) - think_time_s
 
     return ComputeResult(
-        prefill_flops=prefill_flops,
+        prefill_flops=total_prefill_flops, prefill_batch_flops=prefill_flops,
         decode_flops_per_token=per_tok,
         prefill_time_s=prefill_time_s,
         decode_step_time_s=decode_step_time_s,
         throughput_tps=throughput_tps,
-        ttft_s=ttft_s,
-        tpot_ms=per_req_decode * 1000.0,
+        ttft_s=prefill_time_s,
+        tpot_ms=decode_step_time_s * 1000.0,
+        prefill_input_tokens=input_tokens, decode_input_tokens=decode_input,
+        prefill_requests=num_req, decode_requests=decode_requests,
+        prefill_batch=pre_batch, decode_batch=eff_batch,
+        prefill_serial_ms=serial_s * 1000, pp_overlap_ms=max(0., serial_s - prefill_time_s) * 1000,
         gpu_bound=gpu_bound,
         reasoning_tokens=reasoning_tokens,
         answer_tokens=answer_tokens,

@@ -1,6 +1,6 @@
 # tests/test_engine.py
-from llmsim.graph.infershape import ValidationIssue
-from llmsim.util.io import issue_levels
+from llmsim.model.execution import ValidationIssue
+from llmsim.report import issue_levels
 
 
 def test_issue_levels():

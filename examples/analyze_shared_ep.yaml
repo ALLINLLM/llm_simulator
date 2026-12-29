@@ -1,0 +1,22 @@
+# TP2 × DP4 共 8 卡；EP8 跨四个 DP，改为 EP2 则各副本独立。
+model: examples/models/deepseek-v3
+hardware:
+  backend: h200
+framework:
+  name: vllm
+  parallel: {tp_size: 2, dp_size: 4, ep_size: 8}
+  quant: fp8
+  max_model_len: 1024
+  batch: {max_num_seqs: 32, max_num_batched_tokens: 4096}
+infer:
+  input_tokens: 128
+  output_tokens: 64
+  prefill: {num_requests: 128}
+  decode: {num_requests: 5}  # [2,1,1,1]，每卡平均 5 × (8+1) / 8 = 5.625 对
+search:
+  mode: colocated
+  world_size: [2, 8]
+  tp_sizes: [2]
+  pp_sizes: [1]
+  max_ttft_ms: 10000
+  max_tpot_ms: 1000

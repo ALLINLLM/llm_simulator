@@ -1,9 +1,9 @@
 from helpers import make_profile, spec_stats
-from llmsim.comm.quant import DTYPE_BYTES
+from llmsim.model.metadata import DTYPE_BYTES
 from llmsim.model.layers import WeightSpec
 from llmsim.model.metadata import extract_model_meta
-from llmsim.model.modelspec import dump_spec_json, layer_dtype_summary
-from llmsim.model.stats import WeightStats
+from llmsim.model.structure import dump_spec_json, layer_dtype_summary
+from llmsim.model.statistics import WeightStats
 
 CFG = {
     "architectures": ["DeepseekV3ForCausalLM"], "model_type": "deepseek_v3",
@@ -48,11 +48,17 @@ def test_weight_spec_dtype_resolution():
     w.dtype = "fp8_e4m3"
     assert abs(w.bytes() - 640 * 64 * 1.0) < 1e-9
 
-def test_expert_share_respects_component_dtype():
+def test_expert_bytes_respect_component_dtype():
+    # expert_share 方法已删除；等价断言：expert 组件按权威 dtype（fp8_e4m3，
+    # 1 byte/param + scale 开销）计字节，不被 bf16 化（2 byte/param）
     m = extract_model_meta(CFG)
-    e, ne = spec_stats(m).expert_share(None)
-    ee = sum(c.bytes for c in spec_stats(m).components if "expert" in c.name)
-    assert abs(e - ee) < 1e-6
+    ws = spec_stats(m)
+    routed = next(c for c in ws.components if c.name == "routed_experts")
+    assert routed.dtype == "fp8_e4m3" and routed.explicit_dtype
+    e = sum(c.bytes for c in ws.components if "expert" in c.name)
+    ep = sum(c.params for c in ws.components if "expert" in c.name)
+    assert abs(e - (ep * 1.0 + routed.scale_bytes)) < 1e-6
+    assert e < ep * 2.0
 
 def test_dump_spec_json_has_layer_dtypes():
     m = extract_model_meta(CFG)

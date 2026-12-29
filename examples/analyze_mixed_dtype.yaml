@@ -2,14 +2,14 @@
 # 逐 weight 混合 dtype 示例：attention/embed/lm_head 保持 bf16，
 # 仅 MoE experts 使用 fp8_e4m3（layer_dtypes 显式声明，见 models/mixed-dtype/config.json）。
 model: "examples/models/mixed-dtype/config.json"
-backend: h200
+hardware:
+  backend: h200
 framework:
   name: vllm
-  tp_size: 2
+  parallel: {tp_size: 2}
   sampling:
     temperature: 0.6
     reasoning_tokens: 128
-calib_yaml: src/llmsim/config/calibration.yaml
 infer:
   input_tokens: 2048
   output_tokens: 256

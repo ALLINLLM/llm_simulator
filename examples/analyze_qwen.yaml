@@ -3,15 +3,15 @@
 # 若需分析真实模型，把 model 换成 HuggingFace / ModelScope repo id
 # （如 "Qwen/Qwen2.5-7B-Instruct"），联网时会只下载 config.json。
 model: "examples/models/qwen2.5-7b-instruct"   # 本地目录（含 config.json）
-backend: h200
-cpu:
-  num_sched_cores: 8
-  sched_cost_us_per_step: 50.0
-  us_per_token_cpu: 1.0
+hardware:
+  backend: h200
+  cpu:
+    num_sched_cores: 8
+    sched_cost_us_per_step: 50.0
+    us_per_token_cpu: 1.0
 framework:
   name: vllm
-  tp_size: 4
-  pp_size: 4
+  parallel: {tp_size: 4, pp_size: 4}
   batch:
     num_requests: 100
     max_num_seqs: 64

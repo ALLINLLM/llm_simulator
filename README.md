@@ -1,313 +1,130 @@
-# llmsim
+# llmsim：大模型推理与部署模拟器
 
-基于 vLLM / sglang 的大模型部署建模分析工具。
+`llmsim` 读取模型 `config.json` 和部署 YAML，估算 vLLM / SGLang 场景的单卡显存、首 token 延迟（TTFT）、后续每 token 延迟（TPOT）和吞吐。可以从一条算子的张量形状追到整批请求的关键路径，也可以在给定卡数和延迟约束下比较合部署与 Prefill/Decode（PD）分离。
 
-## 特性
+**这是静态模拟工具，不是推理引擎或硬件采样器。** 离线示例不需要 GPU/NPU、模型权重、vLLM 或 SGLang。估算结果用于比较方案，不代表实机性能、P99 保证或框架兼容性认证。
 
-- 部署性能建模（TTFT/TPOT/吞吐/显存），支持不同并发方式与框架优化
-  （连续批处理、chunked prefill、TP/PP、投机解码、前缀缓存、量化）
-- MoE 稀疏架构激活参数建模（如 DeepSeek）：每 token 仅激活 top-k experts，
-  计算耗时/FLOPs 按激活参数量估算，显存仍按全量权重
-- FP8 混合精度权重统计、DeepSeek V3/R1/V3.2/V4/V4.1 与 GLM-5.2 非标准架构建模
-- FLOPs 报告值为**单卡**视角（已按 TP 归一化），显存按 TP/PP 拆分估算
-- 内置 GPU 后端目录：`910b` / `h20` / `h200` / `b200`，支持自定义规格；
-  可配置 CPU 调度开销
-- 模型路径解析：本地目录 → HuggingFace → ModelScope 兜底
-  （只下载 `config.json`，不拉全量权重）
-- 计算图重建 + infershape + 单卡结构核查（JSON IR / DOT dump）
-- 生成 vLLM / sglang 部署命令
-- CLI：`analyze` / `infershape` / `list-backends` / `gen-deploy`
+**[对外培训与实操课](docs/training/README.md)**：用同一组请求比较两卡与八卡，手算 KV 容量，复核 Excel 热点，并通过降低跨池带宽观察部署推荐为何改变。附[可运行的自定义设备场景](docs/training/lab/scene.yaml)。
 
-## 安装
+## 快速开始
+
+在仓库根目录执行。项目要求 Python ≥ 3.10，仓库的 `.python-version` 选择 Python 3.12。推荐使用 [uv](https://docs.astral.sh/uv/) 和 [uv.lock](https://github.com/ALLINLLM/llm_simulator/blob/main/uv.lock) 创建 `.venv`：
 
 ```bash
-pip install .               # 基础安装
-pip install -e .            # 开发安装
-pip install .[hub,modelscope]  # 联网下载支持（可选）
-python -m build             # 构建 wheel (dist/llmsim-*.whl)
-```
-
-安装后即提供 `llmsim` 命令：
-
-```bash
+uv sync --locked --extra dev
+source .venv/bin/activate
 llmsim --version
 llmsim list-backends
 ```
 
-## 快速开始（离线示例）
-
-仓库内置 mock 模型目录（`examples/models/`，仅含 `config.json`），配合示例
-配置可直接运行，**无需联网**：
+也可用 `python -m pip install .`，开发环境用 `python -m pip install -e '.[dev]'`。首次安装依赖可能需要联网。以下命令使用[本地模型配置](https://github.com/ALLINLLM/llm_simulator/tree/main/examples/models)，安装后可离线运行：
 
 ```bash
-llmsim list-backends
-llmsim analyze -c examples/analyze_qwen.yaml -o out/
-llmsim infershape -c examples/analyze_qwen.yaml -o out/ --expand
-llmsim gen-deploy -c examples/analyze_qwen.yaml --shell -o out/
+llmsim analyze -c examples/search.yaml -o out/quick/analysis
+llmsim profile -c examples/search.yaml -o out/quick/profile
+llmsim search -c examples/search.yaml -o out/quick/search
 ```
 
-`out/` 下 `analyze` 会生成 `report.txt` / `report.yaml` / `report.json` /
-`graph.json` / `graph.dot`；`deploy.sh` 由 `gen-deploy --shell` 生成。
+用同一份 [search.yaml](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) 回答三个问题：
 
-- `examples/analyze_qwen.yaml`：vLLM + H200 全特性示例（chunked prefill、
-  前缀缓存、量化等开关）。把 `model` 换成 HuggingFace / ModelScope repo id
-  （如 `"Qwen/Qwen2.5-7B-Instruct"`）即可直接分析真实模型。
-- `examples/analyze_local.yaml`：sglang + 910B 双卡（tp=2）示例，
-  展示 `framework.name: sglang` 与本地模型目录用法。
-- `examples/analyze_deepseek_v3.yaml`：DeepSeek V3 FP8 + H200 八卡（tp=8）示例；
-  配置未显式指定 `quant` 时自动采用 checkpoint 的量化方式。
-- `examples/analyze_deepseek_r1.yaml`：DeepSeek R1 显式示例（`deepseek_r1` 路由到
-  V3 profile + reasoning 分段）。
-- `examples/analyze_parallel.yaml`：并行配置示例（TP×DP×DCP + 采样 + 硬件互联），
-  输出含 `[parallel]` 段与 `model.json`。
-- `examples/analyze_deepseek_v3_ep.yaml`：DeepSeek V3 MoE 专家并行（EP==world）示例。
-- `examples/analyze_mixed_dtype.yaml`：逐 weight 混合 dtype 示例
-  （`quantization_config.layer_dtypes`：attention/embed/lm_head=bf16、
-  experts=fp8_e4m3）。
-- `examples/analyze_deepseek_v41.yaml`：DeepSeek V4.1 示例（V4 稀疏注意力体系 +
-  更激进压缩默认：3 层 sliding 前缀、csa ratio 2、hca 256、window 256，
-  全部可被 config 覆写）。
-- `examples/analyze_glm5.yaml`：GLM-5.2 示例（GQA 注意力 + MoE FFN
-  160 experts top-8 + dense 前缀 + MTP dense 块，`glm5` 路由 GLMProfile）。
-- 离线 mock 模型目录：`examples/models/`（deepseek-v3 / v32 / v4 / v41 /
-  glm5.2 / qwen2.5-7b / mixed-dtype，仅含 config.json）。
+1. **当前配置能放下吗？** 看 `analysis/report.json` 的 `memory.fits_single`、`total_gb` 和 `vram_per_card_gb`。`analyze` 超容时可带警告继续输出，不等于可部署。
+2. **时间花在哪里？** 打开 `profile/profile.xlsx`，从「热点分析」的 `明细行号` 回查「算子明细」，在表尾查看 TTFT/TPOT 拆分和 PP 重叠节省时间。
+3. **给定约束应该用多少张卡？** 看 `search/search.json` 的 `recommendations.overall.min_ranks` 和 `max_tps`，再比较 `colocated` 与 `disaggregated`。搜索不会执行部署。
 
-## 子命令
+这份示例的分析基线是 H200、TP2、PP2，搜索范围则是 **1–8 张物理卡**。基线指标和搜索胜出方案可能来自不同拓扑。
 
-| 命令 | 说明 |
-| --- | --- |
-| `llmsim analyze -c CFG [-o DIR] [--expand] [--gpu-yaml F] [--cpu-yaml F]` | 完整分析：显存 / 计算 / 吞吐 + 图与 infershape，输出 report 与 graph |
-| `llmsim infershape -c CFG [-o DIR] [--expand]` | 计算图重建 + 形状推断 + JSON/DOT dump（不跑分析） |
-| `llmsim list-backends [--gpu-yaml F]` | 列出已知 GPU 后端 |
-| `llmsim gen-deploy -c CFG [--framework vllm\|sglang] [--shell -o DIR]` | 生成 vLLM / sglang 启动命令 |
+## 功能文档
 
-## 目录结构
+[按任务浏览全部文档](docs/feature/README.md) · [项目理解与优化记录](docs/maintenance/claude-project-handoff.md) · [Claude 工作指南](https://github.com/ALLINLLM/llm_simulator/blob/main/CLAUDE.md) · [AMD / NVIDIA 架构与峰值推导（HTML）](docs/devices/amd-nvidia-gpu-architecture-zh.html)
 
-```
-src/llmsim/
-├── engine.py                 # SIMEngine：配置装载 → 分析 → 输出编排
-├── worker/worker.py          # SIMWorker：profile 构建 + compute/memory 调用
-├── cli/main.py               # analyze / infershape / list-backends / gen-deploy
-├── comm/quant.py             # QuantSpec（fp8/块量化/layer_dtypes）与 DTYPE_BYTES
-├── config/                   # SimConfig/FrameworkConfig… + 内置 yaml
-│   ├── config.py             #   并行/硬件/采样/推理/投机解码等配置
-│   ├── gpu_backends.yaml     #   GPU 后端目录
-│   ├── cpu_scheduler.yaml    #   CPU 调度开销
-│   └── calibration.yaml      #   利用率/通信/碎片系数
-├── model/
-│   ├── resolver.py           # 本地目录 → HF → ModelScope（config_only=True）
-│   ├── metadata.py           # config.json → ModelMeta（架构超参 + quant 解析）
-│   ├── registry.py           # Layer/Model 注册中心（layer_type→builder）
-│   ├── stats.py              # WeightStats/WeightComponent 聚合
-│   ├── modelspec.py          # ModelSpec + weight_stats 派生 + spec dump
-│   ├── layers/
-│   │   ├── base_layer.py     # LinearLayer/NormLayer/MoE…（权重承载 WeightSpec）
-│   │   └── deepseek_layers.py# mla_moe/mla_dense/v4_moe builders + 权重公式
-│   ├── operators/            # OperatorSpec 三件套（infer_shapes/flops/memory）
-│   └── models/               # ArchProfile：generic / deepseek（V3/V32/V4）
-├── graph/
-│   ├── ir.py                 # Graph/TensorSpec 三层 IR 装配
-│   ├── infershape.py         # 形状推断 / compute_flops_graph / traffic
-│   └── dump.py               # graph.json / graph.dot / model.json dump
-├── sim/
-│   ├── memory.py             # compute_memory（权重/KV/激活/卡片核查）
-│   └── compute.py            # compute_estimate（TTFT/TPOT/吞吐/FLOPs）
-├── backends/                 # GPUSpec 目录 + CpuOverheadSpec
-├── deploy/generator.py       # vLLM/sglang 启动命令生成
-└── util/io.py                # yaml/json 读写、报告渲染（report.txt/json/yaml）
+| 专题 | 解决的问题 |
+|---|---|
+| [场景配置与校准](docs/feature/config/README.md) | 负载、分块、前缀缓存、投机解码、CPU 调度与校准参数 |
+| [模型](docs/feature/model/README.md) · [显存与量化](docs/feature/model/memory-quantization.md) | 模型解析、架构路由、图模型和解析模型、权重与 KV 估算、混合精度 |
+| [Layer](docs/feature/layer/README.md) · [图导出与排错](docs/feature/layer/graph.md) | 模型如何分层，线性层怎样切权重、插入通信，如何检查 `model.json` |
+| [算子](docs/feature/operator/README.md) | Shape、FLOPs、HBM 和链路流量计算；怎样调用或扩展算子 |
+| [并行与流水线](docs/feature/parallel/README.md) | TP、PP、DP、EP、SP、PCP、DCP 的卡数与限制，Decode 逻辑 Head 并行度（HP）及分块计时 |
+| [自动部署搜索](docs/feature/search/README.md) · [命令生成](docs/feature/search/deploy.md) | 约束、候选空间、五种目标、无解排查与部署命令生成 |
+| [PD 实例配比](docs/feature/parallel/pd-instance-ratio-zh.md) | 从 Batch、ISL、OSL、TTFT、TPOT 推导实例比、卡数比和供需平衡度 |
+| [Profile 与热点分析](docs/feature/profile/README.md) | Excel 两张表、计费精度、利用率、通信去重与校准 |
+| [后端配置](docs/feature/backend/README.md) | [NVIDIA GPU](docs/feature/backend/nvidia.md) · [AMD GPU](docs/feature/backend/amd.md) · [Ascend NPU](docs/feature/backend/ascend.md)；自定义硬件与公平对比 |
+
+## 命令与输出
+
+| 命令 | 主要输出 | 注意事项 |
+|---|---|---|
+| `llmsim list-backends` | 终端规格表 | 查看可填入 `hardware.backend` 的键；`-` 表示未配置该峰值 |
+| `llmsim analyze -c CFG -o DIR` | `report.txt`、`report.json`、`report.yaml` | 有图时另写 `graph.json`、`graph.dot`、`model.json` |
+| `llmsim infershape -c CFG -o DIR --expand` | `graph.json`、`graph.dot` | 只做结构检查，不写 `model.json`；无图时返回 1 |
+| `llmsim profile -c CFG -o DIR` | `profile.xlsx` | 无图时仅保留分析基准和缺失说明 |
+| `llmsim search -c CFG -o DIR` | `search.json` | 无可行解时仍写筛除统计并返回 1 |
+| `llmsim gen-deploy -c CFG --shell -o DIR` | 终端命令及 `deploy.sh` | 不加 `--shell` 只打印；不会启动服务，也不直接读取搜索结果 |
+
+`CFG` 是场景 YAML 路径，`DIR` 默认是当前目录。重复运行会使用相同输出文件名，建议按实验分目录。使用 `llmsim <子命令> --help` 查看完整选项。
+
+- `--expand`：`analyze`、`infershape`、`profile`、`gen-deploy` 可按逻辑层展开；`search` 使用折叠图。
+- `--gpu-yaml`：指定完整的 `backends` 设备目录，替换内置目录；`--cpu-yaml`：为读取场景的命令指定 CPU 开销。两者优先于相应场景设置。
+- `--framework vllm` / `--framework sglang`：仅用于 `gen-deploy`。没有真实权重的示例只能验证命令生成，不能直接启动模型。
+
+## 写一份自己的配置
+
+将下面内容保存为仓库根目录的 `scenario.yaml`，运行 `llmsim analyze -c scenario.yaml -o out/scenario`。相对路径按**运行命令时的工作目录**解析，不是相对于 YAML 文件。
+
+```yaml
+model: examples/models/qwen2.5-7b-instruct
+hardware: {backend: h200}
+framework:
+  name: vllm
+  max_model_len: 8192
+  parallel: {tp_size: 2, pp_size: 2, dp_size: 1}
+  batch: {max_num_seqs: 64, max_num_batched_tokens: 8192}
+  chunked_prefill: {enabled: true, chunk_size_tokens: 1024, pp_overlap: true}
+infer:
+  prefill: {num_requests: 8, input_tokens: 4096}
+  decode: {num_requests: 48, input_tokens: 2048}
+  output_tokens: 256
 ```
 
-## 模型架构
-https://gitdiagram.com/allinllm/llm_simulator
+- **硬件字段统一放在 `hardware` 下**：`backend`、`gpu_yaml`、`cpu`、`interconnect_bw_gbps`、`topology` 和设备 `calib_yaml`。旧顶层硬件键会报错。顶层 `calib_yaml` 只调整框架和模拟策略。参见[配置迁移与覆盖规则](docs/feature/config/README.md)。
+- `model` 可填本地目录、`config.json` 路径或仓库 ID。本地未命中时依次尝试 Hugging Face、ModelScope，只取配置，不拉取权重。离线时请先确认路径存在。`framework.quant` 省略时跟随 checkpoint；显式指定不会转换权重文件。
+- 两阶段的 `num_requests` 和 `input_tokens` 分别回退到 `framework.batch.num_requests` 和 `infer.input_tokens`。Decode 输入是生成开始前的上下文，不是每步 Query 长度。压测可以分别设定；模拟同批请求交接时要使两侧上下文相容。
+- 并行字段只写在 `framework.parallel` 下。用 `pcp_size` 和 `dcp_size` 分别配置两阶段，用 `enable_sp` 启用 SP。`hardware.interconnect_bw_gbps` 表示卡间带宽，`search.kv_bandwidth_gbps` 表示跨池共享有效带宽，单位均为 **GB/s**。
 
-## 需求映射
+## 比较结果前先对齐口径
 
-| 需求 | 实现 | 说明 |
-| --- | --- | --- |
-| 1. 部署性能建模 + 并发/优化开关 + 部署命令 | `sim/`（compute/memory）+ `engine.py` + `deploy/` | TTFT/TPOT/吞吐/显存；chunked prefill、TP/PP、投机解码、前缀缓存、量化；含 MoE 稀疏架构激活参数估算；`gen-deploy` 生成启动命令 |
-| 2. GPU 后端预设 + CPU 调度开销 | `backends/` + `config/gpu_backends.yaml`、`config/cpu_scheduler.yaml` | 内置 910B/H20/H200/B200，支持 `--gpu-yaml` 自定义 |
-| 3. model path + HF/ModelScope 只下 config.json | `model/resolver.py` | 本地目录 → HuggingFace → ModelScope 兜底，`config_only=True` |
-| 4. wheel 打包 + CLI | `pyproject.toml` + `cli/main.py` | `python -m build` 产 wheel；`llmsim` console script |
-| 5-9. 图结构 + infershape + dump + 单卡核查 | `graph/`（ir/infershape/dump） | JSON IR / DOT dump（箭头沿数据流方向、逐层 tensor 命名、折叠展开）；`fits_single` / `cards_needed` 单卡核查 |
-| 10. FP8 混合精度权重统计 + DeepSeek 非标准架构 | `model/`（layers/models/stats）+ `sim/` | 分层权重/FLOPs/KV 估算；`[weights]` 报告与 `report.json/yaml` 的 `model.weights`；DeepSeek V3/R1/V3.2/V4/V4.1 与 GLM-5.2 图与 infershape |
-| 10b. R1 显式支持 + 激活统计细化 + FP8 精修 + 推理 token | `model/` + `sim/` | R1 路由到 V3；`[activation]` 组件激活细分；fp8 e4m3/e5m2 与 block 校验；reasoning 分段 |
-| 11. 三层 IR + 并行/硬件/采样配置 + SP/CP(PCP,DCP)/DP + MoE EP | `graph/ir.py` + `config/config.py` + `sim/` + `deploy/` | `model.json` 分层 dump；sp==tp；world=tp*pp*cp、总卡=dp*world；EP==world；并行语义矩阵落地；新部署 flag |
-| 12. 语义层 IR（Graph→ModelSpec→DecodeLayerSpec→LayerSpec） | `model/modelspec.py` + `model/layers/` | `ModelSpec` 装配 embed/decode_layers/lm_head；MLA→fused attn、MoE w13/w2 fused 算子；`lm_head→ParallelLmLayer`（column 并行）；`model.json` 三层层级 dump |
-| 13. 逐 weight 混合 dtype | `comm/quant.py` + `model/metadata.py` + `model/stats.py` | `quantization_config.layer_dtypes` 显式声明每 weight 组 dtype（如 attention=bf16、experts=fp8_e4m3），决策序 `fixed 组件恒自身 > layer_dtypes > quant.method`；显式组件为权威 dtype |
-| 14. 注册中心 + MoE 全算子校准 | `model/registry.py` + `model/operators/` | Layer/Model 注册中心 + OpRegistry（按 ops_dtype 元数据）；infer 规则下沉到 `OperatorSpec.infer_*` |
-| 15/16. LayerSpec 体系 + ops_dtype 归并 + infer 入类 | `model/layers/` + `model/operators/` | LinearLayer 承载 weight 与并行切分；38 个 op_type 归并为 8 类 `ops_dtype`（`matmul/bmm/attention/moe/norm/activation/io/rope`，实例以 `name` 区分）；`infer_shapes/infer_flops/infer_memory` 统一进 `OperatorSpec` |
-| 17. 评估从权重取数 | `graph/infershape.py`（compute_flops_graph/memory_traffic_graph）+ `sim/` | FLOPs/访存量按 LayerSpec 携带的 `WeightSpec` 逐算子取数；FLOPs 统一 ×2（MAC→FLOP）；decode 用平均 `kv_len = kv_base + output_tokens/2` |
-| 18. 权重承载单一来源（R18） | `model/modelspec.py` + `model/layers/`（WeightSpec.kind） | 权重由 ModelSpec/LayerSpec 承载管理；`ModelSpec.weight_specs()` 聚合全部 `WeightSpec`，`weight_stats` 由 spec 权重派生 `WeightStats`（组件名=规范 kind），无 profile 公式回退 |
-| 19. 算子访存量（traffic） | `OperatorSpec.infer_memory` + `graph/infershape.py` | `infer_memory` = 读入 + 读权重（`weight_dims×weight_dtype`）+ 写出字节数；`memory_traffic_graph` 逐算子累计；激活驻留仍走 chunked 估算 |
+| 指标 | 如何理解 |
+|---|---|
+| TTFT | `analyze` / `profile` 估算首批完成完整输入的时间。搜索按当前并发的最后一批估算，PD 分离另计 KV 交接。JSON 中 `compute.ttft_s` 用秒，搜索和 Excel 用毫秒。 |
+| TPOT | 稳态生成一步的时间，不再除以 Batch。`compute.tpot_ms` 和搜索 `tpot_ms` 均用毫秒。 |
+| TPS | `compute.throughput_tps` 是 Decode 吞吐；搜索 `tps` 是包括 Prefill、Decode 及可能的 KV 瓶颈在内的系统输出吞吐。 |
+| FLOPs / 显存 | 图中 TP/EP 已按本地分片建模，不再除一次。PP 延迟要经过各段，不能简单除以 PP。[MoE](docs/feature/model/moe.md) 按全部槽位算常驻容量，按路由任务算 FLOPs，按去重命中的专家算权重读取。 |
+| 卡数 | `parallel.world_size` 是单个 PP stage 的组宽，`total_cards` 是一个副本的卡数，部署还要乘 DP。`search.world_size` 则限制所有实例合计的物理卡数。 |
 
-## 多维并行（TP/PP/DP/CP/EP + MoE EP）
+## 可直接修改的示例
 
-`framework.parallel` 子块配置各并行维度，语义如下（world = tp×pp×cp，
-总卡数 = dp × world；SP 与 vLLM TP 融合，恒有 `sp == tp`，无独立字段）：
+| 需求 | 配置 |
+|---|---|
+| Qwen 结构和 PP 边界 | [TP4 × PP4，16 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_qwen.yaml) · [TP4 × DP2 与 SP，8 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_parallel.yaml) |
+| DeepSeek 专家与上下文并行 | [V3 TP8 × PP4，32 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v3.yaml) · [V3 TP8、EP8，8 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v3_ep.yaml) · [V3.2 PCP+DCP，16 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_cp.yaml) |
+| 稀疏注意力与混合精度 | [V3.2](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v32.yaml) · [V4.1](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v41.yaml) · [GLM-5.2](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_glm5.yaml) · [分组件量化](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_mixed_dtype.yaml) |
+| 无结构图的解析估算 | [Kimi](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_kimi.yaml) · [Qwen3.8](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_qwen3_8.yaml) · [Qwen4](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_qwen4.yaml) |
+| 平台与搜索 | [SGLang + 910B 参数示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_local.yaml) · [独立阶段负载与搜索](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) |
 
-| 维度 | 字段 | 语义 |
-| --- | --- | --- |
-| TP / SP | `tp_size` | 张量并行；vLLM 中序列并行与 TP 融合 |
-| PP | `pp_size` | 流水线并行，按层切分 |
-| DP | `dp_size` | 数据并行，整模型副本数（replica） |
-| CP | `cp_size` + `cp_mode` | 上下文并行：`dcp` 切 KV、`pcp` 切 prefill 块、`none` 关闭 |
-| MoE EP | `ep_size` | 专家并行；开启时须覆盖整个并行世界（`ep == world`） |
+[DeepSeek V4 示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v4.yaml) 使用远端仓库 ID。要离线运行，请复制该 YAML，将 `model` 改为 [examples/models/deepseek-v4](https://github.com/ALLINLLM/llm_simulator/tree/main/examples/models/deepseek-v4)。
 
-`analyze` 还会输出 `model.json`——三层层级 IR dump（embed / lm_head / layers，
-含 parallel / hardware / sampling 配置快照），文本报告含
-`[parallel]` / `[sampling]` / `[activation]` / `[compute]` 段。
-示例：`examples/analyze_parallel.yaml`
-（TP×DP×DCP 上下文并行 + 采样/硬件配置）与
-`examples/analyze_deepseek_v3_ep.yaml`（MoE EP 全 world）。
+## 项目结构与开发验证
 
-## 语义层 IR 与注册中心
-
-### 语义层装配与 model.json 层级
-
-profile 依据 `model_type` 自动路由（`model/models/`），语义层装配层级为
-**Graph → ModelSpec → DecodeLayerSpec → LayerSpec**：
-
-- `ModelSpec`：`embed` / `decode_layers` / `lm_head` 三大块；
-- `DecodeLayerSpec`：单层语义容器（generic dense/moe、`mla_moe`/`mla_dense`/`v4_moe`
-  等折叠层型，`num_layers` 记录折叠计数）；
-- `LayerSpec`：单个 kernel/权重层（Linear / Norm / Attention / MixtureOfExperts /
-  ParallelLmLayer / `_WeightsOnlyLayer`…），`lm_head` 以 `ParallelLmLayer`
-  （column 并行、按 TP 切分）呈现。
-
-`analyze` / `infershape` 输出的 `model.json` 按此层级 dump 为
-`embed_ops` / `layers[]`（每个 DecodeLayer 的 `operators`）/ `lm_head_ops`，
-并附 `dtypes` 汇总与 parallel / hardware / sampling 快照。
-
-### 算子包（model/operators）与 infer 三件套
-
-算子执行单元归于 `model/operators/`：**38 个细粒度 op_type 归并为 8 类
-`ops_dtype`**（实例以 `name` 区分，细粒度标签保留在 `attrs["op_type"]`，
-只读属性 `op_type` 兼容旧 dump/dot/断言）：
-
-| ops_dtype | 实现类 | 默认 dtype | 典型 op_type |
-| --- | --- | --- | --- |
-| `matmul` | `MatmulOperator` / `QuantMatmulOperator` | bf16 | qkv_proj / o_proj / gateup_proj / lm_head / moe_gateup / moe_down |
-| `bmm` | `BmmOperator` | bf16 | 双张量 batched 乘法（MLA absorb 等） |
-| `attention` | `AttentionOp` | bf16 | fused_attn / attn_mla / sparse_attn（window/ratio/topk 有效上下文 infer-in-class） |
-| `moe` | `MoEOp` | fp8 | hash_moe_router 等稀疏路由 |
-| `norm` | `NormOp` | bf16 | rmsnorm 等 |
-| `activation` | `ActivationOp` | bf16 | rope / silu_mul 等 |
-| `io` | `IoOp` | bf16 | embedding / indexer / compressor / csum / hc 等 |
-| `rope` | `RopeOp` | bf16 | 旋转位置编码 |
-| `quant` | `QuantOp` | fp8 | act_quant：x → (x_quant, x_scale)（fp8 在线量化） |
-
-统一由工厂构造，`OperatorSpec` 三件套 `infer_shapes / infer_flops / infer_memory`
-（infershape 驱动器、`compute_flops_graph`、`memory_traffic_graph` 均逐算子调用）：
-
-```python
-from llmsim.model.operators import create_operator
-
-op = create_operator("l0_qkv", "matmul", inputs=["p"], outputs=["q"],
-                     attrs={"op_type": "qkv_proj",
-                            "weight_dims": [240, 8], "weight_dtype": "bf16"})
-op.infer_shapes([[2, 64, 128]])                    # → [[2, 64, …]]
-op.infer_flops([[2, 64, 128]], {"tokens": 64})     # ×2（MAC→FLOP）
-op.infer_memory(in_shapes, in_dtypes, out_shapes, out_dtypes)  # 访存量（R19）
-```
-
-### 注册中心 API
-
-Layer / Model 注册中心在 `model/registry.py`（Op 注册表按 ops_dtype 归属于
-`model/operators/base_operator.py`，infer 规则下沉到算子类）：
-
-```python
-from llmsim.model.registry import register_layer, register_model
-from llmsim.model.operators.base_operator import _op_registry
-
-register_layer("my_layer", builder)   # LayerRegistry：layer_type → builder(meta, tp, li, expand)
-register_model(r"myarch.*", MyProfile, family="myarch")
-_op_registry.all()                    # ops_dtype → 算子类
-```
-
-`infer_shapes` 由 `OperatorSpec.infer_shapes` 逐算子驱动（不再依赖注册表
-rule 函数）。
-
-### 权重承载与评估口径（R18 / R19 / 需求 17）
-
-- **权重承载（R18）**：权重由 `LayerSpec` / `ModelSpec` 层级统一承载管理
-  （`WeightSpec(name, dims, dtype, kind, active_params, buffer)`）；组件名 =
-  规范 kind（`embed/lm_head/layers/mla/dense_ffn/routed_experts/router/mtp/
-  indexer/attention/mhc/compressor_csa/compressor_hca`）；`Graph.__post_init__`
-  调 `spec.generate_weight_stats(meta)` 生成 `spec.weight_stats` **单一来源**，
-  权重显存/FLOPs/激活参数全部由 spec 权重派生。
-- **评估从权重取数（需求 17）**：`compute_flops_graph` / `memory_traffic_graph`
-  逐算子按 `weight_dims × weight_dtype` 取数；FLOPs 统一 ×2；decode 注意力用
-  平均 `kv_len = kv_base + output_tokens // 2`。
-- **权重强约束（R21）**：weight 必须挂在 `LayerSpec` 上且被计算算子消费
-  （算子 inputs 引用权重名）；禁止只承载权重不出算子的层
-  （`_WeightsOnlyLayer` 已删除）。MoE shared expert、MTP、V4
-  indexer/mhc/compressor 权重均由真实计算层承载。
-- **FP8 在线量化（R20）**：fp8/int8 权重的 `LinearLayer.op_specs` 输出
-  `[QuantOp(x → x_quant, x_scale), QuantMatmulOp(x_quant, x_scale,
-  weight_quant, weight_scale)]`；块量化权重附 `{weight}_scale` 静态张量
-  （按 weight_block_size 粒度）；quant 输出张量 dtype 由 `link_tensors` 落位
-  （x_quant=fp8、x_scale=fp32）。MoE 专家保持 gateup/silu/down 三算子，显式
-  `act_quant` 时同样插 quant 对。
-- **算子访存量（R19）**：`infer_memory` 默认 = 读入 + 写出 +（若有）权重的字节；
-  `memory_traffic_graph(g)` 累计为 traffic。激活驻留 `activation_gb` 仍走
-  chunked 估算，不被访存量替换。
-
-### 逐 weight 混合 dtype（layer_dtypes）
-
-`quantization_config.layer_dtypes` 显式声明逐 layer/权重组 dtype，未命中项按
-`fixed 组件恒自身 > layer_dtypes > quant.method` 决策。显式配置的组件为权威
-dtype（不随运行时 quant 重算），`[weights]` 报告与 `model.json.dtypes`
-逐分量展示：
-
-```json
-"quantization_config": {
-  "quant_method": "fp8",
-  "layer_dtypes": {"attention": "bf16", "experts": "fp8_e4m3",
-                   "embed": "bf16", "lm_head": "bf16"}
-}
-```
-
-完整可运行示例：`examples/analyze_mixed_dtype.yaml` +
-`examples/models/mixed-dtype/config.json`（attention/embed/lm_head 保持 bf16，
-仅 MoE experts 用 fp8_e4m3）。
-
-## 权重口径与估算边界
-
-权重统计同时给出两种口径：`active_excl_embed` 不含 embedding / lm_head，
-`active_incl_embed` 含 embedding / lm_head；FLOPs 按含 embedding 口径估算，
-显存按全量权重（含 MTP 与 scale 开销）估算。报告 `[weights]` 段落和
-`report.json` / `report.yaml` 的 `model.weights` 会展示这些字段。
-
-估算只读取模型 `config.json`（含 `quantization_config`），不下载权重；
-`framework.quant` 未显式配置时采用 checkpoint 的量化方法，显式配置优先。
-DeepSeek 等非标准架构使用内置 profile 的 MLA KV / 注意力公式。
-
-## GPU 规格数值说明
-
-预设数值为公开规格近似，可在 `src/llmsim/config/gpu_backends.yaml` 或自定义
-YAML 中修改，并通过 `--gpu-yaml` 传入。910B 为昇腾，H20/H200/B200 为 NVIDIA。
-
-## 模型下载策略
-
-`resolve_model` 优先本地；本地未命中时依次尝试 HuggingFace、ModelScope，
-仅下载 `config.json`（`config_only=True`），据此提取架构超参与参数量，
-**不下载全量权重**。离线分析请使用本地模型目录（含 `config.json`）。
-
-## 校准
-
-`sim/memory.py` 读取 `config/calibration.yaml`（利用率/通信/碎片系数），
-可用真实 benchmark 数据更新以提升准确度。
-
-## 可选依赖说明
-
-- 联网下载需要 `huggingface_hub`（`pip install .[hub]`）或
-  `modelscope`（`pip install .[modelscope]`）；纯本地分析无需安装。
-- 核心功能无第三方依赖（仅 `pyyaml`）。
-
-## 测试
+- [cli](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/cli/main.py) → [engine](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/engine.py) / [worker](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/worker/worker.py)：解析输入，装配模型和硬件，运行分析并写出报告。
+- [model](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/model) 是模型语义的唯一来源：[算子](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/model/operators) 定义形状和单次工作量，[层](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/model/layers) 组装拓扑、分片与通信，[模型执行](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/execution/inference.py) 负责阶段图和调用次数，[模型统计](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/model/statistics) 汇总工作量和容量。
+- [graph](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/graph) 只负责图导出；模型的[量化规格](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/metadata/quant.py)和[精度规则](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/metadata/dtypes.py)由 `model.metadata` 管理。旧的 Python 转发入口已移除，见[导入迁移表](docs/feature/README.md#python-导入迁移表)。
+- [backends](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/backends) 定义硬件参数，装载[设备表](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/gpu_backends.yaml)、[CPU 开销](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/cpu_scheduler.yaml)和[硬件标定](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/calibration.yaml)。[config](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/config) 组合场景，管理框架、负载与[策略校准](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/config/calibration.yaml)。
+- [sim](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/sim) 负责设备容量判定、调度、[阶段计时](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/timing.py)与[分析编排](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/analysis.py)。分析和[部署搜索](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/deploy/search)共用同一估算入口，不依赖报表。
+- [report.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/report.py) 渲染分析报告，[profile](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/profile) 输出热点和 Excel，[util](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/util) 处理通用文件读写。修改导入方向后运行[架构测试](https://github.com/ALLINLLM/llm_simulator/blob/main/tests/test_architecture.py)。
+- [测试](https://github.com/ALLINLLM/llm_simulator/tree/main/tests) · [构建配置](https://github.com/ALLINLLM/llm_simulator/blob/main/pyproject.toml) · [外部项目结构视图](https://gitdiagram.com/allinllm/llm_simulator)。源码与本地 CLI 输出优先于外部视图。
 
 ```bash
-python -m pytest
+HF_HUB_OFFLINE=1 MODELSCOPE_OFFLINE=1 uv run --locked --extra dev pytest -q
+python -m build
 ```
 
-联网用例标 `network`，默认跳过。
+构建需要开发依赖，产物位于 `dist/`。`openpyxl` 用于回读测试，不是导出 Excel 的运行时依赖。`huggingface_hub`、`modelscope` 已在主依赖中，`hub` / `modelscope` extras 仅追加版本下限。

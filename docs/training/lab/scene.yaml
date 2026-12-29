@@ -1,0 +1,20 @@
+# 从仓库根目录运行。保持 examples/search.yaml 的基础负载和拓扑，不做搜索。
+model: examples/models/qwen2.5-7b-instruct
+hardware:
+  backend: lab
+  gpu_yaml: docs/training/lab/devices.yaml
+  calib_yaml: docs/training/lab/hardware.yaml
+  cpu: {num_sched_cores: 8, sched_cost_us_per_step: 50, us_per_token_cpu: 1}
+  topology: nvlink
+calib_yaml: docs/training/lab/policy.yaml
+framework:
+  name: vllm
+  quant: bf16
+  parallel: {tp_size: 2, pp_size: 2}
+  max_model_len: 8192
+  batch: {max_num_seqs: 64, max_num_batched_tokens: 8192}
+  chunked_prefill: {enabled: true, chunk_size_tokens: 1024, pp_overlap: true}
+infer:
+  prefill: {num_requests: 8, input_tokens: 4096}
+  decode: {num_requests: 48, input_tokens: 4096}
+  output_tokens: 256

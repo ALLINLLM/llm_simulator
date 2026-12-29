@@ -1,15 +1,14 @@
 import json
 
 from llmsim.cli.main import main
-from llmsim.util.io import dump_yaml
+from llmsim.util import dump_yaml
 
 CFG = {
     "model": "__PLACEHOLDER__",
-    "backend": "h200",
-    "cpu": {"us_per_token_cpu": 1.0},
+    "hardware": {"backend": "h200", "cpu": {"us_per_token_cpu": 1.0}},
     "framework": {"name": "vllm",
                   "chunked_prefill": {"enabled": True, "chunk_size_tokens": 256},
-                  "tp_size": 1},
+                  "parallel": {"tp_size": 1}},
     "infer": {"input_tokens": 32, "output_tokens": 16},
 }
 
@@ -63,3 +62,23 @@ def test_gen_deploy_shell(tmp_path):
     cfg = make_cfg(tmp_path, _write_local_model(tmp_path))
     assert main(["gen-deploy", "-c", str(cfg), "--shell", "-o", str(tmp_path)]) == 0
     assert (tmp_path / "deploy.sh").exists()
+
+
+def test_cli_hardware_overrides_and_snapshot(tmp_path):
+    cfg = tmp_path / 'scenario.yaml'
+    hw = {'backend': 'lab', 'gpu_yaml': 'unused.yaml', 'cpu': {'sched_cost_us_per_step': 99}}
+    dump_yaml(dict(CFG, model=str(_write_local_model(tmp_path)), hardware=hw), cfg)
+    gpu, cpu = tmp_path / 'gpu.yaml', tmp_path / 'cpu.yaml'
+    dump_yaml({'backends': {'lab': {'name': 'Lab Card', 'tflops_bf16': 100,
+                                   'mem_bw_gbps': 1000, 'vram_per_card_gb': 80}}}, gpu)
+    dump_yaml({'sched_cost_us_per_step': 23}, cpu)
+    out = tmp_path / 'out'
+    assert main(['analyze', '-c', str(cfg), '-o', str(out), '--gpu-yaml', str(gpu),
+                 '--cpu-yaml', str(cpu)]) == 0
+    report = json.loads((out / 'report.json').read_text())
+    snapshot = json.loads((out / 'model.json').read_text())['hardware']
+    assert report['gpu']['name'] == 'Lab Card'
+    assert snapshot == report['compute']['hardware']
+    assert snapshot['backend'] == 'lab' and snapshot['gpu_yaml'] == str(gpu)
+    assert snapshot['cpu']['sched_cost_us_per_step'] == 23
+    assert snapshot['cpu']['us_per_token_cpu'] == 1

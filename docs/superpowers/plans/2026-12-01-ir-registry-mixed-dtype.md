@@ -1,5 +1,7 @@
 # 需求 12-14 实现计划：语义层 IR 重构 + 算子融合 + 注册中心 + 混合 dtype 权重
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 将 graph IR 重构为 Graph → ModelSpec → DecodeLayerSpec → LayerSpec(语义层原语) → OperatorSpec 装配；融合 attn/gate_up/MoE 算子；抽出 Op/Layer/Model 注册中心并校准全算子 infershape（含 MoE）；支持逐 weight 混合 dtype。

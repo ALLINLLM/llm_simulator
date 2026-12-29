@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from llmsim.config.config import FrameworkConfig
-from llmsim.graph.ir import Graph
+from llmsim.model.structure import Graph
 from llmsim.model.metadata import ModelMeta
 from llmsim.model.models import get_profile
-from llmsim.model.stats import WeightStats
+from llmsim.model.statistics import WeightStats
 
 
 def make_profile(meta: ModelMeta, tp_size: int = 1, expand: bool = False):

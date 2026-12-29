@@ -1,5 +1,5 @@
 from helpers import build_graph
-from llmsim.model.modelspec import ModelSpec
+from llmsim.model.structure import ModelSpec
 from llmsim.model.metadata import ModelMeta, extract_model_meta
 
 
@@ -36,10 +36,11 @@ def test_compact_dense_structure():
     assert ("norm_pre_norm" in names and "layer0_qkv_matmul" in names
             and "layer0_down_matmul" in names)
     qkv = next(o for o in g.spec.operators if o.op_type == "qkv_proj")
-    assert qkv.attrs["tp"] == "column"
-    assert qkv.attrs["num_heads_per_card"] == 8 and qkv.attrs["num_kv_heads_per_card"] == 8
-    oproj = next(o for o in g.spec.operators if o.op_type == "o_proj")
-    assert oproj.attrs["tp"] == "row"
+    assert qkv.attrs["num_attention_heads"] == 8 and qkv.attrs["num_key_value_heads"] == 8
+    # 层内切分口径承载于子层 parallel_spec（旧 attrs["tp"] 已删除）
+    sub = {s.name: s for s in g.spec.decode_layers[0].sub_layers}
+    assert sub["layer0_qkv"].parallel_spec.mode == "column"
+    assert sub["layer0_o_proj"].parallel_spec.mode == "row"
 
 
 def test_fused_dense_attention_and_gateup():
@@ -122,10 +123,13 @@ def test_moe_order_router_gateup_down():
     assert g.operators[-1].op_type == "softmax"
 
 
-def test_tp_attrs_consistent():
+def test_tp_weight_dims_consistent():
+    """tp 切分后 weight_dims 即每卡维度（旧 attrs["out_dim_per_card"] 已删除）。"""
     g = build_graph(dense_meta(), tp_size=2)
     qkv = next(o for o in g.operators if o.op_type == "qkv_proj")
-    assert qkv.attrs["out_dim_per_card"] == (8 + 8 * 2) * 16 // 2
+    assert qkv.attrs["weight_dims"][0] == (8 + 8 * 2) * 16 // 2   # column：每卡输出维
+    oproj = next(o for o in g.operators if o.op_type == "o_proj")
+    assert oproj.attrs["weight_dims"][1] == 128 // 2              # row：每卡输入维
 
 
 def test_residual_stream_tensors_distinct():
@@ -219,9 +223,22 @@ def test_deepseek_v4_semantic_layers():
     }
     m = extract_model_meta(v4)
     g = build_graph(m, tp_size=1, expand=False)
-    # 折叠 = 每个 distinct layer_type 一个 spec（无 nextn 时不含 mtp）
-    assert len(g.spec.decode_layers) == len(set(m.layer_types)) == 3
+    # 本例各注意力类型只有一种 MLP，仍保留三个块。
+    assert len(g.spec.decode_layers) == len(set(zip(m.layer_types, m.mlp_layer_types))) == 3
     types = {o.op_type for o in g.spec.operators}
     assert {"compressor_csa", "compressor_hca", "indexer_topk", "sparse_attn",
             "hc_expand", "hc_collapse", "hash_moe_router"}.issubset(types)
     assert all(d.layer_type for d in g.spec.decode_layers)
+
+    # 自定义调度：相同注意力的非连续组合可以合并，不同路由必须有独立的图和权重名。
+    v4.update(layer_types=['sliding_attention'] * 4, mlp_layer_types=['moe', 'hash_moe', 'moe', 'moe'])
+    g = build_graph(extract_model_meta(v4))
+    blocks = g.spec.decode_layers
+    assert [b.num_layers for b in blocks] == [3, 1]
+    assert [any(op.op_type == 'hash_moe_router' for op in b.operators) for b in blocks] == [False, True]
+    assert len({b.name for b in blocks}) == 2
+    names = [op.name for op in g.operators]
+    outputs = [name for op in g.operators for name in op.outputs]
+    weights = [w.name for w in g.spec.weight_specs()]
+    for items in (names, outputs, weights):
+        assert len(items) == len(set(items))

@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from llmsim.model.resolver import resolve_model, load_meta, ModelResolveError
+from llmsim.model.metadata import resolve_model, load_meta, ModelResolveError
 from llmsim.model.metadata import ModelMeta
 
 

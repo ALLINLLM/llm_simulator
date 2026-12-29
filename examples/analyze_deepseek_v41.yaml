@@ -1,14 +1,13 @@
-# DeepSeek V4.1 分析示例（vLLM + H200 八卡 tp=8）
+# DeepSeek V4.1 分析示例（vLLM + H200，TP8 × PP4 共 32 卡；默认上下文预算超容）
 # 指向本地 mock 模型目录（仅 config.json），无需联网。
 # V4.1 默认调度（3 层 sliding 前缀、csa ratio 2、hca 256、window 256）
 # 由 V41Profile 提供并全部可被 config 覆写。
 model: "examples/models/deepseek-v41"
-backend: h200
+hardware:
+  backend: h200
 framework:
   name: vllm
-  tp_size: 8
-  ep_size: 8
-  pp_size: 4
+  parallel: {tp_size: 8, ep_size: 8, pp_size: 4}
   quant: fp8
   batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
 infer: {input_tokens: 2048, output_tokens: 512}

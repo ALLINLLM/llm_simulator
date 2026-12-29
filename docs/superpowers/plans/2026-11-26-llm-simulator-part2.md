@@ -1,5 +1,7 @@
 # llmsim 实现计划 — Part 2（Tasks 5-9：graph 模块）
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 > 接 `2026-11-26-llm-simulator.md`。规范见 `docs/superpowers/specs/2026-11-26-llm-simulator-design.md`。
 
 执行前确认已完成 Task 1-4。

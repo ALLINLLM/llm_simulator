@@ -1,7 +1,7 @@
 import pytest
 
 from helpers import build_graph
-from llmsim.graph.infershape import infer_shapes
+from llmsim.model.execution import infer_shapes
 from llmsim.model.metadata import extract_model_meta
 
 V3 = {

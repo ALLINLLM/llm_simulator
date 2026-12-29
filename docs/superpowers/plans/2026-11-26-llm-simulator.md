@@ -1,5 +1,7 @@
 # llmsim 实现计划
 
+> **历史存档**：本文保留当时的设计与接口，不作为当前运行说明。当前硬件字段统一放在 `hardware` 块；参阅[配置指南](../../feature/config/README.md)、[接口迁移表](../../feature/README.md#python-导入迁移表)和[可运行示例](../../training/README.md)。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 构建 `llmsim` Python 包：基于 vLLM/sglang 的 LLM 部署建模分析工具（性能预估 + 计算图/infershape + 部署命令生成 + HF/ModelScope 兜底下载），打包为 wheel。
