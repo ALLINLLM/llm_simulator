@@ -74,7 +74,7 @@ llmsim search \
 - `recommendations.overall.min_ranks`：满足约束的最少卡数；
 - `recommendations.overall.max_tps`：系统吞吐最高的方案；
 - `rejections`：候选被筛除的原因；
-- `colocated`：Prefill 和 Decode 合部署；
+- `colocated`：Prefill 和 Decode 部署；
 - `disaggregated`：Prefill/Decode 分离部署。
 
 ## 7. 展开计算图

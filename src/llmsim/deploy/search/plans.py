@@ -1,4 +1,4 @@
-"""实例池与部署方案：合部署、PD 分离的吞吐、延迟和瓶颈计算。"""
+"""实例池与部署方案：部署、PD 分离的吞吐、延迟和瓶颈计算。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -38,10 +38,10 @@ class Plan:
     rps: float
     tps_per_rank: float
     prefill: Pool
-    decode: Pool | None  # 合部署共用 prefill 池，不重复计卡
+    decode: Pool | None  # 部署共用 prefill 池，不重复计卡
     kv_ms_per_request: float
     bottleneck: str
-    # 以下为分离部署的诊断项。合部署没有两个独立的服务池，不能用 1:1 代替。
+    # 以下为分离部署的诊断项。部署没有两个独立的服务池，不能用 1:1 代替。
     pd_ratio: str | None = None
     target_p_per_d: float | None = None
     actual_p_per_d: float | None = None

@@ -55,7 +55,7 @@ llmsim gen-deploy -c out/deploy/decode.yaml --shell -o out/deploy/d
 
 - `analyze` 仍会估算两阶段。对 P 场景检查首批 `prefill_ms` 对应的 `compute.ttft_s × 1000`；对 D 场景检查 `compute.tpot_ms`。两份 `analyze` 都不含搜索中额外的跨池传输预算。
 - `dp_size=instances` 在这里表达同构副本的模拟数量。如果部署系统按实例独立启动，应改为每实例 DP=1，再由编排系统启动指定数量，**不要同时乘两次**。需手工实现 P/D 角色、请求分发和 KV 交换。
-- 合部署只有一个共享池，用 `plan['prefill']` 即可。迁移其他 YAML 时在 `framework.parallel` 中保留实际 `sp_min_tokens`，不要在外层重复写并行字段。命令行覆盖过输入时以结果 `workload` 为准。
+- 部署只有一个共享池，用 `plan['prefill']` 即可。迁移其他 YAML 时在 `framework.parallel` 中保留实际 `sp_min_tokens`，不要在外层重复写并行字段。命令行覆盖过输入时以结果 `workload` 为准。
 
 ## 3. 关键参数的实际映射
 

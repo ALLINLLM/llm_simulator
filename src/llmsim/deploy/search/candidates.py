@@ -74,7 +74,7 @@ def iter_pools(worker, sc, opts, budget, rejects):
 
 
 def iter_plans(pools, sc, mode, budget, transfer_ms, rejects):
-    """先产出合部署候选；PD 只保留可用池，不物化所有方案的笛卡尔积。"""
+    """先产出部署候选；PD 只保留可用池，不物化所有方案的笛卡尔积。"""
     fw, infer = sc.framework, sc.infer
     _, p_requests = infer.resolve(fw, prefill=True)
     _, d_requests = infer.resolve(fw, prefill=False)

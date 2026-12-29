@@ -21,7 +21,7 @@ llmsim search -c examples/analyze_qwen.yaml -o out/search/custom --mode both \
 `from llmsim.deploy.search import search_deployments` 入口不变。[api.py](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/deploy/search/api.py) 串起以下模块：
 
 - [constraints.py](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/deploy/search/constraints.py) 校验参数，调用模型的拓扑约束，按卡数、TTFT、TPOT、TPS 的顺序记录首个不满足的方案约束。
-- [candidates.py](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/deploy/search/candidates.py) 枚举并评估实例池，检查显存及并发，产生合部署与 PD 组合。
+- [candidates.py](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/deploy/search/candidates.py) 枚举并评估实例池，检查显存及并发，产生部署与 PD 组合。
 - [plans.py](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/deploy/search/plans.py) 定义 `Pool`、`Plan`，估算服务能力、KV 传输瓶颈和供需比。
 - [ranking.py](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/deploy/search/ranking.py) 对满足约束的方案逐个更新五个目标的最优值。排序键完全相同时，保留先生成的方案。
 
@@ -76,17 +76,17 @@ for name, plans in result['recommendations'].items():
 - `workload`、`limits`、`search_space`、`timing_model`：复核输入、延迟上限、候选范围和计时路径。`analytic` 表示没有逐算子图。
 - `recommendations.overall`：所有可行方案一起比较。按模式读 `colocated` 或 `disaggregated` 可避免将两者混在一起。没有可行解的分组是空字典。
 - `min_ranks`、`min_ttft`、`min_tpot`、`max_tps`、`max_tps_per_rank`：分别最少物理卡、最低两项延迟、最高系统输出吞吐和最高每卡输出吞吐。最少卡同分优先更高 TPS，性能同分优先少卡。
-- `prefill` / `decode`：给出池的拓扑、`instances`、总 `ranks`、每卡显存和批量。合部署仅用 `prefill` 保存共享池，`decode` 为 `null`，不要漏看共享池中的 `decode_batch` 和 `tpot_ms`。
+- `prefill` / `decode`：给出池的拓扑、`instances`、总 `ranks`、每卡显存和批量。部署仅用 `prefill` 保存共享池，`decode` 为 `null`，不要漏看共享池中的 `decode_batch` 和 `tpot_ms`。
 
 以示例的 `disaggregated.max_tps` 为例，3 个 TP2 的 P 实例和 1 个 TP2 的 D 实例共用 8 卡，实际 P:D 是 3:1，连续目标约 3.21:1。`pd_balance_ratio ≈ 0.9346` 表明 P 较慢；KV 未饱和时 D 的可用服务能力约有 6.54% 尚未使用。这是给定模型与校准的模拟结果，不能直接外推到其他请求长度。
 
 ## 4. 如何计算和筛选
 
-`analyze` 看首批；搜索要覆盖指定并发的最后一批。对同一 P 池，设首批耗时为 T、需要 W 波、全局 P 并发为 C。合部署 TTFT 估计为 `W × T`，分离时再加 `C × kv_ms_per_request`。后一项按所有请求共享链路、无额外重叠估算，并非线上 P99。Decode 要能同时容纳指定并发，否则淘汰该 D 候选。
+`analyze` 看首批；搜索要覆盖指定并发的最后一批。对同一 P 池，设首批耗时为 T、需要 W 波、全局 P 并发为 C。部署 TTFT 估计为 `W × T`，分离时再加 `C × kv_ms_per_request`。后一项按所有请求共享链路、无额外重叠估算，并非线上 P99。Decode 要能同时容纳指定并发，否则淘汰该 D 候选。
 
 设两阶段单独的池级处理能力为 `RP` 与 `RD`，单位请求/s：
 
-- 合部署共享资源，`R = 1 / (1/RP + 1/RD)`，不假设 P、D 能同时满速运行。
+- 部署共享资源，`R = 1 / (1/RP + 1/RD)`，不假设 P、D 能同时满速运行。
 - 分离部署，`tKV = KV_bytes / (共享带宽GB/s × 10^6) + 启动μs / 1000`，单位 ms。`R = min(RP, RD, 1000/tKV)`。每请求传输全模型逻辑 KV 一次，不重复乘 TP 副本。
 - `tps = R × output_tokens`。`pd_balance_ratio = RP/RD` 只比较两池；容量利用率分别是系统 RPS 除以 P、D、KV 各自能力。网络慢时两池都可能低于 100%。[配比推导与实例](../parallel/pd-instance-ratio-zh.md)说明如何处理不均匀 Batch 和不同实例卡数。
 

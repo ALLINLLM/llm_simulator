@@ -1,6 +1,6 @@
 # llmsim：大模型推理与部署模拟器
 
-`llmsim` 读取模型 `config.json` 和部署 YAML，估算 vLLM / SGLang 场景的单卡显存、首 token 延迟（TTFT）、后续每 token 延迟（TPOT）和吞吐。可以从一条算子的张量形状追到整批请求的关键路径，也可以在给定卡数和延迟约束下比较合部署与 Prefill/Decode（PD）分离。
+`llmsim` 读取模型 `config.json` 和部署 YAML，估算 vLLM / SGLang 场景的单卡显存、首 token 延迟（TTFT）、后续每 token 延迟（TPOT）和吞吐。可以从一条算子的张量形状追到整批请求的关键路径，也可以在给定卡数和延迟约束下比较部署与 Prefill/Decode（PD）分离。
 
 **这是静态模拟工具，不是推理引擎或硬件采样器。** 离线示例不需要 GPU/NPU、模型权重、vLLM 或 SGLang。估算结果用于比较方案，不代表实机性能、P99 保证或框架兼容性认证。
 
