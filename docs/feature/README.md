@@ -1,6 +1,6 @@
 # llmsim 功能与使用指南
 
-[返回项目首页](https://github.com/ALLINLLM/llm_simulator/blob/main/README.md) · [培训与实操](../training/README.md) · [示例配置](https://github.com/ALLINLLM/llm_simulator/tree/main/examples) · [项目理解与优化记录](../maintenance/claude-project-handoff.md)
+[返回项目首页](https://github.com/ALLINLLM/llm_simulator/blob/master/README.md) · [培训与实操](../training/README.md) · [示例配置](https://github.com/ALLINLLM/llm_simulator/tree/master/examples) · [项目理解与优化记录](../maintenance/claude-project-handoff.md)
 
 下列命令都从仓库根目录执行，默认已按首页说明安装依赖并激活 `.venv`。**不必切到文档目录**。Python 片段可在同一环境运行，命令后的结果读取片段依赖前一步生成的文件。
 
@@ -8,12 +8,12 @@
 
 | 想做什么 | 阅读顺序 | 建议先用的配置或输出 |
 |---|---|---|
-| 第一次估算部署可行性 | [配置与校准](config/README.md) → [显存与量化](model/memory-quantization.md) | [search.yaml](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) → `report.json` |
-| 确认模型结构、支持新架构 | [模型](model/README.md) → [Layer](layer/README.md) → [算子](operator/README.md) | [Qwen](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_qwen.yaml) → `model.json`、`graph.json` |
-| 解释 MoE 小批量 Decode 的权重流量 | [MoE 建模与手算](model/moe.md) → [共享专家池](parallel/README.md#dp-与-ep-共享专家池) | [共享池示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_shared_ep.yaml) → `profile.xlsx` |
-| 定位形状或精度问题 | [图导出与排错](layer/graph.md) → [算子](operator/README.md) → [Profile](profile/README.md) | [混合精度](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_mixed_dtype.yaml) → `profile.xlsx` |
-| 判断加卡能否降低延迟 | [并行](parallel/README.md) → [Profile](profile/README.md) | [SP](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_parallel.yaml)、[CP](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_cp.yaml) |
-| 在 SLA 内找最少卡或最高吞吐 | [部署搜索](search/README.md) → [PD 配比与供需比](parallel/pd-instance-ratio-zh.md) → [命令生成](search/deploy.md) | [搜索示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) → `search.json` |
+| 第一次估算部署可行性 | [配置与校准](config/README.md) → [显存与量化](model/memory-quantization.md) | [search.yaml](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/search.yaml) → `report.json` |
+| 确认模型结构、支持新架构 | [模型](model/README.md) → [Layer](layer/README.md) → [算子](operator/README.md) | [Qwen](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_qwen.yaml) → `model.json`、`graph.json` |
+| 解释 MoE 小批量 Decode 的权重流量 | [MoE 建模与手算](model/moe.md) → [共享专家池](parallel/README.md#dp-与-ep-共享专家池) | [共享池示例](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_shared_ep.yaml) → `profile.xlsx` |
+| 定位形状或精度问题 | [图导出与排错](layer/graph.md) → [算子](operator/README.md) → [Profile](profile/README.md) | [混合精度](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_mixed_dtype.yaml) → `profile.xlsx` |
+| 判断加卡能否降低延迟 | [并行](parallel/README.md) → [Profile](profile/README.md) | [SP](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_parallel.yaml)、[CP](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_cp.yaml) |
+| 在 SLA 内找最少卡或最高吞吐 | [部署搜索](search/README.md) → [PD 配比与供需比](parallel/pd-instance-ratio-zh.md) → [命令生成](search/deploy.md) | [搜索示例](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/search.yaml) → `search.json` |
 | 更换加速卡、录入新规格 | [后端目录](backend/README.md) → [NVIDIA GPU](backend/nvidia.md) / [AMD GPU](backend/amd.md) / [Ascend NPU](backend/ascend.md) | `llmsim list-backends` |
 
 ## 建议的第一次实验
@@ -46,9 +46,9 @@ llmsim search -c examples/search.yaml -o out/guide/plans
 
 ## 开发与复查
 
-从 [CLI](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/cli/main.py) 和 [SIMWorker](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/worker/worker.py) 追踪配置装配。`analyze` 与 `profile` 经过 [SIMEngine](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/engine.py)；`search` 直接调用搜索模块。图、算子工作量和并行合法性均由[模型](model/README.md)提供；排查分歧时先比较同一执行上下文的输入。专题页末尾列出对应代码和测试。
+从 [CLI](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/cli/main.py) 和 [SIMWorker](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/worker/worker.py) 追踪配置装配。`analyze` 与 `profile` 经过 [SIMEngine](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/engine.py)；`search` 直接调用搜索模块。图、算子工作量和并行合法性均由[模型](model/README.md)提供；排查分歧时先比较同一执行上下文的输入。专题页末尾列出对应代码和测试。
 
-[依赖方向回归](https://github.com/ALLINLLM/llm_simulator/blob/main/tests/test_architecture.py) 检查显式包内导入、独立进程中的报表隔离及已移除路径是否被重新引入。分析与搜索都使用 [Sim](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/analysis.py)；修改 [Excel 展示](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/profile/report.py) 不应改变模型统计或计时。
+[依赖方向回归](https://github.com/ALLINLLM/llm_simulator/blob/master/tests/test_architecture.py) 检查显式包内导入、独立进程中的报表隔离及已移除路径是否被重新引入。分析与搜索都使用 [Sim](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/sim/analysis.py)；修改 [Excel 展示](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/profile/report.py) 不应改变模型统计或计时。
 
 ```bash
 HF_HUB_OFFLINE=1 MODELSCOPE_OFFLINE=1 uv run --locked --extra dev pytest -q

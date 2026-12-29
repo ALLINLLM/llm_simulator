@@ -33,9 +33,9 @@ assert op.infer_memory(shapes, ['bf16', 'bf16'], out, ['bf16']) == 425_984
 
 | 代码位置 | 代表实现与规则 |
 |---|---|
-| [矩阵与注意力](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/operators/matrix_operator.py) | `MatmulOperator`、`BmmOperator`、量化/分组变体、`AttentionOp`、`MqaLogitsOperator` 和 mHC 相关运算 |
-| [通用算子](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/operators/common_operator.py) | `NormOp`、`ActivationOp`、`QuantOp`、`RotaryEmbeddingOp`、`MoEOp`、`IoOp`；包括 reshape、拼接、索引等语义 |
-| [通信](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/operators/communication_operator.py) | `CommOp` 子类分别负责集合通信、专家路由和 PP 点对点传输 |
+| [矩阵与注意力](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/model/operators/matrix_operator.py) | `MatmulOperator`、`BmmOperator`、量化/分组变体、`AttentionOp`、`MqaLogitsOperator` 和 mHC 相关运算 |
+| [通用算子](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/model/operators/common_operator.py) | `NormOp`、`ActivationOp`、`QuantOp`、`RotaryEmbeddingOp`、`MoEOp`、`IoOp`；包括 reshape、拼接、索引等语义 |
+| [通信](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/model/operators/communication_operator.py) | `CommOp` 子类分别负责集合通信、专家路由和 PP 点对点传输 |
 
 | 方法 | 返回值及注意事项 |
 |---|---|
@@ -48,7 +48,7 @@ assert op.infer_memory(shapes, ['bf16', 'bf16'], out, ['bf16']) == 425_984
 
 向量开销是等效 FLOPs，不是硬件指令数。RMSNorm / LayerNorm 每输入元素按 4 / 7 次，Quant 为 3 次；SiLU×门控、GELU、残差加、Softmax 每个结果元素按 5、8、1、5 次，RoPE 每个旋转结果元素按 3 次。Embedding 读取输入 ID 和被索引的词表行，写出对应激活；整张词表是常驻容量，不是每次查表的搬运量。
 
-[算子工作量](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/operators/work.py) 统一读取这些接口、选择执行路径，并按模型给出的调用次数累计。硬件峰值、启动延迟和带宽利用率不属于算子数学公式。
+[算子工作量](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/model/operators/work.py) 统一读取这些接口、选择执行路径，并按模型给出的调用次数累计。硬件峰值、启动延迟和带宽利用率不属于算子数学公式。
 
 ## 3. 链路字节与本地 HBM 不能混算
 
@@ -72,9 +72,9 @@ assert op.infer_traffic(x, ['bf16'], x, ['bf16']) == 88_080_384
 
 ## 4. 扩展与回归
 
-1. 在对应算子模块继承 [OperatorSpec](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/operators/base_operator.py)，声明唯一的 `kernel`，实现形状、FLOPs 和必要的访存逻辑；通信子类还要实现 `infer_traffic`。
+1. 在对应算子模块继承 [OperatorSpec](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/model/operators/base_operator.py)，声明唯一的 `kernel`，实现形状、FLOPs 和必要的访存逻辑；通信子类还要实现 `infer_traffic`。
 2. 确保模块被导入，类定义时自动注册。同名键会覆盖旧实现。若增加新的语义别名，还需检查 `_ops_dtype_for` 分类及 [Layer](../layer/README.md) 生成的输入顺序。
-3. 更新 [算子归类](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/operators/work.py) 或校准项时，用最小手算例对比 `infer_*`、图汇总和 Excel；纯视图、零 FLOPs 算子也可能有访存或通信成本。
+3. 更新 [算子归类](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/model/operators/work.py) 或校准项时，用最小手算例对比 `infer_*`、图汇总和 Excel；纯视图、零 FLOPs 算子也可能有访存或通信成本。
 
 ```bash
 pytest -q tests/test_operator_base.py tests/test_quant_ops.py tests/test_comm_operators.py tests/test_infershape_moe_all.py
