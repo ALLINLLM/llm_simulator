@@ -8,7 +8,7 @@
 
 ## 快速开始
 
-在仓库根目录执行。项目要求 Python ≥ 3.10，仓库的 `.python-version` 选择 Python 3.12。推荐使用 [uv](https://docs.astral.sh/uv/) 和 [uv.lock](uv.lock) 创建 `.venv`：
+在仓库根目录执行。项目要求 Python ≥ 3.10，仓库的 `.python-version` 选择 Python 3.12。推荐使用 [uv](https://docs.astral.sh/uv/) 和 [uv.lock](https://github.com/ALLINLLM/llm_simulator/blob/main/uv.lock) 创建 `.venv`：
 
 ```bash
 uv sync --locked --extra dev
@@ -17,7 +17,7 @@ llmsim --version
 llmsim list-backends
 ```
 
-也可用 `python -m pip install .`，开发环境用 `python -m pip install -e '.[dev]'`。首次安装依赖可能需要联网。以下命令使用[本地模型配置](examples/models/)，安装后可离线运行：
+也可用 `python -m pip install .`，开发环境用 `python -m pip install -e '.[dev]'`。首次安装依赖可能需要联网。以下命令使用[本地模型配置](https://github.com/ALLINLLM/llm_simulator/tree/main/examples/models)，安装后可离线运行：
 
 ```bash
 llmsim analyze -c examples/search.yaml -o out/quick/analysis
@@ -25,7 +25,7 @@ llmsim profile -c examples/search.yaml -o out/quick/profile
 llmsim search -c examples/search.yaml -o out/quick/search
 ```
 
-用同一份 [search.yaml](examples/search.yaml) 回答三个问题：
+用同一份 [search.yaml](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) 回答三个问题：
 
 1. **当前配置能放下吗？** 看 `analysis/report.json` 的 `memory.fits_single`、`total_gb` 和 `vram_per_card_gb`。`analyze` 超容时可带警告继续输出，不等于可部署。
 2. **时间花在哪里？** 打开 `profile/profile.xlsx`，从「热点分析」的 `明细行号` 回查「算子明细」，在表尾查看 TTFT/TPOT 拆分和 PP 重叠节省时间。
@@ -35,7 +35,7 @@ llmsim search -c examples/search.yaml -o out/quick/search
 
 ## 功能文档
 
-[按任务浏览全部文档](docs/feature/README.md) · [项目理解与优化记录](docs/claude-project-handoff.md) · [Claude 工作指南](CLAUDE.md) · [AMD / NVIDIA 架构与峰值推导（HTML）](docs/devices/amd-nvidia-gpu-architecture-zh.html)
+[按任务浏览全部文档](docs/feature/README.md) · [项目理解与优化记录](docs/maintenance/claude-project-handoff.md) · [Claude 工作指南](https://github.com/ALLINLLM/llm_simulator/blob/main/CLAUDE.md) · [AMD / NVIDIA 架构与峰值推导（HTML）](docs/devices/amd-nvidia-gpu-architecture-zh.html)
 
 | 专题 | 解决的问题 |
 |---|---|
@@ -104,23 +104,23 @@ infer:
 
 | 需求 | 配置 |
 |---|---|
-| Qwen 结构和 PP 边界 | [TP4 × PP4，16 卡](examples/analyze_qwen.yaml) · [TP4 × DP2 与 SP，8 卡](examples/analyze_parallel.yaml) |
-| DeepSeek 专家与上下文并行 | [V3 TP8 × PP4，32 卡](examples/analyze_deepseek_v3.yaml) · [V3 TP8、EP8，8 卡](examples/analyze_deepseek_v3_ep.yaml) · [V3.2 PCP+DCP，16 卡](examples/analyze_cp.yaml) |
-| 稀疏注意力与混合精度 | [V3.2](examples/analyze_deepseek_v32.yaml) · [V4.1](examples/analyze_deepseek_v41.yaml) · [GLM-5.2](examples/analyze_glm5.yaml) · [分组件量化](examples/analyze_mixed_dtype.yaml) |
-| 无结构图的解析估算 | [Kimi](examples/analyze_kimi.yaml) · [Qwen3.8](examples/analyze_qwen3_8.yaml) · [Qwen4](examples/analyze_qwen4.yaml) |
-| 平台与搜索 | [SGLang + 910B 参数示例](examples/analyze_local.yaml) · [独立阶段负载与搜索](examples/search.yaml) |
+| Qwen 结构和 PP 边界 | [TP4 × PP4，16 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_qwen.yaml) · [TP4 × DP2 与 SP，8 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_parallel.yaml) |
+| DeepSeek 专家与上下文并行 | [V3 TP8 × PP4，32 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v3.yaml) · [V3 TP8、EP8，8 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v3_ep.yaml) · [V3.2 PCP+DCP，16 卡](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_cp.yaml) |
+| 稀疏注意力与混合精度 | [V3.2](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v32.yaml) · [V4.1](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v41.yaml) · [GLM-5.2](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_glm5.yaml) · [分组件量化](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_mixed_dtype.yaml) |
+| 无结构图的解析估算 | [Kimi](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_kimi.yaml) · [Qwen3.8](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_qwen3_8.yaml) · [Qwen4](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_qwen4.yaml) |
+| 平台与搜索 | [SGLang + 910B 参数示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_local.yaml) · [独立阶段负载与搜索](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) |
 
-[DeepSeek V4 示例](examples/analyze_deepseek_v4.yaml) 使用远端仓库 ID。要离线运行，请复制该 YAML，将 `model` 改为 [examples/models/deepseek-v4](examples/models/deepseek-v4/)。
+[DeepSeek V4 示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v4.yaml) 使用远端仓库 ID。要离线运行，请复制该 YAML，将 `model` 改为 [examples/models/deepseek-v4](https://github.com/ALLINLLM/llm_simulator/tree/main/examples/models/deepseek-v4)。
 
 ## 项目结构与开发验证
 
-- [cli](src/llmsim/cli/main.py) → [engine](src/llmsim/engine.py) / [worker](src/llmsim/worker/worker.py)：解析输入，装配模型和硬件，运行分析并写出报告。
-- [model](src/llmsim/model/) 是模型语义的唯一来源：[算子](src/llmsim/model/operators/) 定义形状和单次工作量，[层](src/llmsim/model/layers/) 组装拓扑、分片与通信，[模型执行](src/llmsim/model/execution/inference.py) 负责阶段图和调用次数，[模型统计](src/llmsim/model/statistics/) 汇总工作量和容量。
-- [graph](src/llmsim/graph/) 只负责图导出；模型的[量化规格](src/llmsim/model/metadata/quant.py)和[精度规则](src/llmsim/model/metadata/dtypes.py)由 `model.metadata` 管理。旧的 Python 转发入口已移除，见[导入迁移表](docs/feature/README.md#python-导入迁移表)。
-- [backends](src/llmsim/backends/) 定义硬件参数，装载[设备表](src/llmsim/backends/gpu_backends.yaml)、[CPU 开销](src/llmsim/backends/cpu_scheduler.yaml)和[硬件标定](src/llmsim/backends/calibration.yaml)。[config](src/llmsim/config/) 组合场景，管理框架、负载与[策略校准](src/llmsim/config/calibration.yaml)。
-- [sim](src/llmsim/sim/) 负责设备容量判定、调度、[阶段计时](src/llmsim/sim/timing.py)与[分析编排](src/llmsim/sim/analysis.py)。分析和[部署搜索](src/llmsim/deploy/search/)共用同一估算入口，不依赖报表。
-- [report.py](src/llmsim/report.py) 渲染分析报告，[profile](src/llmsim/profile/) 输出热点和 Excel，[util](src/llmsim/util/) 处理通用文件读写。修改导入方向后运行[架构测试](tests/test_architecture.py)。
-- [测试](tests/) · [构建配置](pyproject.toml) · [外部项目结构视图](https://gitdiagram.com/allinllm/llm_simulator)。源码与本地 CLI 输出优先于外部视图。
+- [cli](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/cli/main.py) → [engine](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/engine.py) / [worker](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/worker/worker.py)：解析输入，装配模型和硬件，运行分析并写出报告。
+- [model](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/model) 是模型语义的唯一来源：[算子](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/model/operators) 定义形状和单次工作量，[层](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/model/layers) 组装拓扑、分片与通信，[模型执行](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/execution/inference.py) 负责阶段图和调用次数，[模型统计](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/model/statistics) 汇总工作量和容量。
+- [graph](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/graph) 只负责图导出；模型的[量化规格](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/metadata/quant.py)和[精度规则](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/metadata/dtypes.py)由 `model.metadata` 管理。旧的 Python 转发入口已移除，见[导入迁移表](docs/feature/README.md#python-导入迁移表)。
+- [backends](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/backends) 定义硬件参数，装载[设备表](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/gpu_backends.yaml)、[CPU 开销](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/cpu_scheduler.yaml)和[硬件标定](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/calibration.yaml)。[config](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/config) 组合场景，管理框架、负载与[策略校准](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/config/calibration.yaml)。
+- [sim](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/sim) 负责设备容量判定、调度、[阶段计时](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/timing.py)与[分析编排](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/analysis.py)。分析和[部署搜索](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/deploy/search)共用同一估算入口，不依赖报表。
+- [report.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/report.py) 渲染分析报告，[profile](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/profile) 输出热点和 Excel，[util](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/util) 处理通用文件读写。修改导入方向后运行[架构测试](https://github.com/ALLINLLM/llm_simulator/blob/main/tests/test_architecture.py)。
+- [测试](https://github.com/ALLINLLM/llm_simulator/tree/main/tests) · [构建配置](https://github.com/ALLINLLM/llm_simulator/blob/main/pyproject.toml) · [外部项目结构视图](https://gitdiagram.com/allinllm/llm_simulator)。源码与本地 CLI 输出优先于外部视图。
 
 ```bash
 HF_HUB_OFFLINE=1 MODELSCOPE_OFFLINE=1 uv run --locked --extra dev pytest -q

@@ -6,7 +6,7 @@
 
 ## 一分钟介绍：从 8 卡预算到两份候选方案
 
-假设要为 Qwen2.5-7B 结构的模型选型。输入 4096 token，输出 256 token，首 token 上限 800 ms，后续每 token 上限 20 ms。准备 8 条 Prefill 和 48 条 Decode 请求，允许使用 1–8 张 H200。运行仓库的 [search.yaml](../../examples/search.yaml)，得到以下**静态估算**：
+假设要为 Qwen2.5-7B 结构的模型选型。输入 4096 token，输出 256 token，首 token 上限 800 ms，后续每 token 上限 20 ms。准备 8 条 Prefill 和 48 条 Decode 请求，允许使用 1–8 张 H200。运行仓库的 [search.yaml](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml)，得到以下**静态估算**：
 
 | 要回答的问题 | 候选方案 | 搜索 TTFT | TPOT | 系统输出 token/s |
 |---|---|---:|---:|---:|
@@ -27,7 +27,7 @@
 
 ## 5 分钟动手
 
-需要 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)。从仓库根目录运行；首次安装依赖可能联网。离线授课请提前完成安装，并保留 [examples/models](../../examples/models/) 下的本地配置。只安装 wheel 不包含这些课堂文件。
+需要 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)。从仓库根目录运行；首次安装依赖可能联网。离线授课请提前完成安装，并保留 [examples/models](https://github.com/ALLINLLM/llm_simulator/tree/main/examples/models) 下的本地配置。只安装 wheel 不包含这些课堂文件。
 
 ```bash
 uv sync --locked --extra dev
@@ -61,4 +61,4 @@ llmsim search -c examples/search.yaml -o "$OUT/base"
 
 只有 15 分钟时，演示本页三条命令和第三讲的慢链路实验即可。独立自学可先读每讲的问题，做完再对照答案。本文数字来自 2026-12-28 工作树的本地示例，均为模拟结果，不是硬件测评。升级后请用当前版本重新生成报告。
 
-[项目首页](../../README.md) · [全部专题](../feature/README.md) · [场景与校准](../feature/config/README.md) · [设备目录](../feature/backend/README.md)
+[项目首页](https://github.com/ALLINLLM/llm_simulator/blob/main/README.md) · [全部专题](../feature/README.md) · [场景与校准](../feature/config/README.md) · [设备目录](../feature/backend/README.md)

@@ -1,6 +1,6 @@
 # 并行配置、通信和流水线
 
-[功能索引](../README.md) · [分阶段负载](../config/README.md) · [PD 配比](pd-instance-ratio-zh.md) · [CP 通信实现](../../../src/llmsim/model/layers/parallel/context.py)
+[功能索引](../README.md) · [分阶段负载](../config/README.md) · [PD 配比](pd-instance-ratio-zh.md) · [CP 通信实现](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/parallel/context.py)
 
 选并行度先回答两个问题：**哪些维度增加物理设备，哪些只是重新分配已有设备上的工作？** 然后再看权重、KV 和激活各按什么方式切分。
 
@@ -27,7 +27,7 @@ TP、EP、PP 和上下文通信共用 `hardware.interconnect_bw_gbps` 或设备�
 
 #### DP 与 EP 共享专家池
 
-[共享池示例](../../../examples/analyze_shared_ep.yaml) 使用 `tp_size: 2, dp_size: 4, ep_size: 8`，PP=PCP=1，共 8 卡。改成 `ep_size: 2` 时仍是 8 卡，但每个 DP 副本各有一个两卡专家池。两种模式都不会在专家 GEMM 内再乘 DP 或除 EP。这里只模拟整个 DP 组共享，不支持部分副本组池，也不代表目标框架版本能直接按该拓扑启动。
+[共享池示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_shared_ep.yaml) 使用 `tp_size: 2, dp_size: 4, ep_size: 8`，PP=PCP=1，共 8 卡。改成 `ep_size: 2` 时仍是 8 卡，但每个 DP 副本各有一个两卡专家池。两种模式都不会在专家 GEMM 内再乘 DP 或除 EP。这里只模拟整个 DP 组共享，不支持部分副本组池，也不代表目标框架版本能直接按该拓扑启动。
 
 - **调度**：共享池使用本步实际汇集的请求数，即 `min(阶段请求数, 本地批量 × DP)`，独立池只取一个副本的本地批量。没有调度信息而直接调用 `infer_shapes` 时，可用 `pool_batch` 覆盖各副本均满的默认假设。
 - **分发**：均衡路由下，每卡 `effective_pairs = 池内请求数 × 本地序长 × TopK × 分片数 / EP`。TopK 含融合的共享专家；分片数只在 PCP Prefill 时为 PCP，其余为 1。延续 PCP 最长分片的近似，不预测真实路由倾斜。
@@ -67,7 +67,7 @@ TP、EP、PP 和上下文通信共用 `hardware.interconnect_bw_gbps` 或设备�
 
 每行是一个 DCP 组：同一批 Q 头扫描不同的 KV 分片。每列展示同一历史位置分片对应的不同 Q 头集合，不表示框架必须额外创建 HP 通信组。此时 `HP = TP / DCP = 2`，Q 投影和普通 FFN 的切分度仍是 8。
 
-[ParallelConfig](../../../src/llmsim/config/config.py) 将这几种宽度分开。以下派生属性由配置计算，不是新增的 YAML 或部署参数：
+[ParallelConfig](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/config/config.py) 将这几种宽度分开。以下派生属性由配置计算，不是新增的 YAML 或部署参数：
 
 | 属性 | 计算规则 | 用途 |
 |---|---|---|
@@ -141,7 +141,7 @@ $C_{p,t}$ 是对应本地查询的 Attention 结果。只对**同一批位置**�
 
 ### 1.5 建图和模拟如何使用阶段头数？
 
-[AttentionLayer](../../../src/llmsim/model/layers/attention.py) 和无图的[解析模型](../../../src/llmsim/model/models/base.py) 都从**全局** Q 头数调用 `ParallelConfig.attention_heads_for`，不是先除 TP 再除一次逻辑并行度。
+[AttentionLayer](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/attention.py) 和无图的[解析模型](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/models/base.py) 都从**全局** Q 头数调用 `ParallelConfig.attention_heads_for`，不是先除 TP 再除一次逻辑并行度。
 
 | 计算位置 | 每卡头数 | 128 个 Q 头、TP8、PCP1、DCP4 |
 |---|---|---:|
@@ -150,9 +150,9 @@ $C_{p,t}$ 是对应本地查询的 Attention 结果。只对**同一批位置**�
 | Decode Attention | `H_Q // decode_head_parallel_size` | 64 |
 | 恢复到输出投影前 | `H_Q // attention_tp_size` | 16 |
 
-[阶段图](../layer/graph.md) 在需要时显式转换 Q 和局部输出布局。[阶段计时](../../../src/llmsim/sim/timing.py) 直接消费本阶段形状，不再乘扩头倍数；[模型级计算](../../../src/llmsim/sim/compute.py) 也不通过 `attention_coef` 补偿头数。普通 FFN 仍按模型 TP 切分；注意力投影和 KV 头按 Attention TP 分布，Decode 历史长度按 DCP 向上取整分片。稀疏索引器的 `index_n_heads` 独立于主 Attention 的 Q 头数。
+[阶段图](../layer/graph.md) 在需要时显式转换 Q 和局部输出布局。[阶段计时](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/timing.py) 直接消费本阶段形状，不再乘扩头倍数；[模型级计算](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/compute.py) 也不通过 `attention_coef` 补偿头数。普通 FFN 仍按模型 TP 切分；注意力投影和 KV 头按 Attention TP 分布，Decode 历史长度按 DCP 向上取整分片。稀疏索引器的 `index_n_heads` 独立于主 Attention 的 Q 头数。
 
-[层内通信拓扑](../../../src/llmsim/model/layers/parallel/context.py) 采用分阶段近似。vLLM Prefill 遇到分片缓存时，稀疏路径按收集当前及历史 KV 估算，稠密路径仅收集已有历史。独立 DCP 的索引器仍可先合并局部 Top-K 候选。主 Attention 的 `dcp_q_gather`、`dcp_lse_gather` 和局部输出归约只在 Decode 按需计费。该口径不等同于所有真实后端的混合批次实现。
+[层内通信拓扑](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/parallel/context.py) 采用分阶段近似。vLLM Prefill 遇到分片缓存时，稀疏路径按收集当前及历史 KV 估算，稠密路径仅收集已有历史。独立 DCP 的索引器仍可先合并局部 Top-K 候选。主 Attention 的 `dcp_q_gather`、`dcp_lse_gather` 和局部输出归约只在 Decode 按需计费。该口径不等同于所有真实后端的混合批次实现。
 
 在上述独立 DCP 算例中，计算头数扩大 4 倍，历史长度缩小 4 倍，二者抵消。每卡缓存则从 `61 × 32768 × (512 + 64) × 2` 字节降为四分之一。**容量减少 75% 不等于 TPOT 降低 75%**：还要计入权重读取、投影、FFN 和新增的通信。若 KV 读取不是瓶颈，DCP 甚至可能增加步时。
 
@@ -168,9 +168,9 @@ llmsim profile -c examples/search.yaml -o out/parallel/pp
 
 ### SP：看局部布局是否恢复
 
-[Qwen 示例](../../../examples/analyze_parallel.yaml) 使用 TP4 × DP2，共 8 卡。Prefill 最多 4 个请求 × 2048 token，匹配的归一化区间会将 8192 个 token 展平后切为每卡 2048 个。Decode 每副本 50 条序列，低于 `sp_min_tokens=128`，不触发 SP。
+[Qwen 示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_parallel.yaml) 使用 TP4 × DP2，共 8 卡。Prefill 最多 4 个请求 × 2048 token，匹配的归一化区间会将 8192 个 token 展平后切为每卡 2048 个。Decode 每副本 50 条序列，低于 `sp_min_tokens=128`，不触发 SP。
 
-SP 由[模型层的 SequenceLayout](../../../src/llmsim/model/layers/parallel/sequence.py)处理。模型先在本阶段的 TP/PCP 图上推形状，再按本次 `batch × 本地序长` 检查阈值和整除条件。只有组宽匹配、调用次数相同、归约结果仅由紧邻 Norm 消费的三维激活才会改写。不能整分、存在其他消费者或中间隔着 PP 边界时保留原图。SGLang 的 Decode 不开启 SP。
+SP 由[模型层的 SequenceLayout](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/parallel/sequence.py)处理。模型先在本阶段的 TP/PCP 图上推形状，再按本次 `batch × 本地序长` 检查阈值和整除条件。只有组宽匹配、调用次数相同、归约结果仅由紧邻 Norm 消费的三维激活才会改写。不能整分、存在其他消费者或中间隔着 PP 边界时保留原图。SGLang 的 Decode 不开启 SP。
 
 以示例的首个 Prefill 块为例：
 
@@ -186,7 +186,7 @@ SP 由[模型层的 SequenceLayout](../../../src/llmsim/model/layers/parallel/se
 
 ### PCP 与 DCP：看数据依赖，不只数 AllGather
 
-[DeepSeek V3.2 示例](../../../examples/analyze_cp.yaml) 的参数片段为：
+[DeepSeek V3.2 示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_cp.yaml) 的参数片段为：
 
 ```yaml
 framework:
@@ -201,7 +201,7 @@ framework:
 - 局部 Decode 打分后收集 Top-K 候选；需要时才收集 Q。Attention **之后**收集 LSE，独立 DCP 接 ReduceScatter，组合路径接 AllReduce。DCP=PCP 时不额外收集 Q。
 - 采样前 PCP 隐藏状态恢复仅在末段每次 forward 计一次，不乘 Transformer 层数，也不替代词表 AllGather。可对照 [vLLM v0.31.0 的采样恢复逻辑](https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/v1/worker/gpu/pcp_manager.py#L750-L804)和 [DeepSeek V3.2 的注意力实现](https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/models/deepseek_v32/attention.py#L463-L614)。
 
-[层实现](../../../src/llmsim/model/layers/parallel/context.py) 根据阶段选择下列 14 种真实通信节点。每种都复用通信算子的形状、组宽和链路公式，不再构造图外 `Transfer`。不是每种模型或每次调用都会使用全部节点。
+[层实现](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/parallel/context.py) 根据阶段选择下列 14 种真实通信节点。每种都复用通信算子的形状、组宽和链路公式，不再构造图外 `Transfer`。不是每种模型或每次调用都会使用全部节点。
 
 | 数据边界 | `op_type` |
 |---|---|
@@ -215,7 +215,7 @@ framework:
 
 ### PP：区分算子工作量和关键路径
 
-[搜索示例的基线](../../../examples/search.yaml) 用 TP2 × PP2，输入 4096，分 4 个 1024-token 块。复制配置，将 `framework.chunked_prefill.pp_overlap` 从 `true` 改为 `false`，保持其他字段不变，比较表尾的 `串行设备 ms`、`PP 重叠节省 ms` 和 TTFT。
+[搜索示例的基线](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) 用 TP2 × PP2，输入 4096，分 4 个 1024-token 块。复制配置，将 `framework.chunked_prefill.pp_overlap` 从 `true` 改为 `false`，保持其他字段不变，比较表尾的 `串行设备 ms`、`PP 重叠节省 ms` 和 TTFT。
 
 每个 stage 内按顺序执行。一次传输要等发送端完成计算且接收端可用，传输期间占用两端；同一边界 E2E 只计一次。各段持有的逻辑层数用商余分配，前几段可能多一层。对 M 块、P 段、等长段耗时 C、忽略传输时，流水线耗时为 `(P + M − 1) × C`，串行为 `P × M × C`。实际按各块真实 KV、尾块和通信递推。只有一段或一块时没有重叠收益。
 
@@ -245,7 +245,7 @@ $B_P$、$B_D$ 是各池每实例的有效平均 Batch。$\mathrm{TTFT}_P$ 取单
 
 ### 3.2 搜索并检查瓶颈
 
-在项目根目录运行[搜索示例](../../../examples/search.yaml)，仅比较分离部署：
+在项目根目录运行[搜索示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml)，仅比较分离部署：
 
 ```bash
 llmsim search -c examples/search.yaml --mode disaggregated -o out/parallel/pd
@@ -280,11 +280,11 @@ llmsim search -c examples/search.yaml --mode disaggregated -o out/parallel/pd
 | 32 | 4 | 1、2、4 |
 | 64 | 8 | 1、2、4、8 |
 
-[Qwen2.5 示例](../../../examples/analyze_parallel.yaml) 的 TP4、KV 头数 4 没有冗余副本，因此不能直接开启 DCP4。MLA 的压缩 KV 在 TP 间共享，不能照搬普通 GQA 的 KV 头副本上限。
+[Qwen2.5 示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_parallel.yaml) 的 TP4、KV 头数 4 没有冗余副本，因此不能直接开启 DCP4。MLA 的压缩 KV 在 TP 间共享，不能照搬普通 GQA 的 KV 头副本上限。
 
 框架依据：[vLLM v0.31.0 并行组校验](https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/config/parallel.py#L564-L577) · [vLLM GQA/MQA 校验](https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/config/model.py#L1523-L1552) · [SGLang Attention TP 与 DCP 定义](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/arg_groups/fields/parallel.py#L390-L411) · [SGLang 通信后端与 Q 投影选项](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/arg_groups/fields/parallel.py#L132-L155)。
 
-实现入口：[并行校验](../../../src/llmsim/model/structure/parallel.py) · [SP](../../../src/llmsim/model/layers/parallel/sequence.py) · [CP](../../../src/llmsim/model/layers/parallel/context.py) · [PP](../../../src/llmsim/sim/pipeline.py)。
+实现入口：[并行校验](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/structure/parallel.py) · [SP](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/parallel/sequence.py) · [CP](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/parallel/context.py) · [PP](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/pipeline.py)。
 
 ```bash
 pytest -q tests/test_sim_config.py tests/test_pipeline.py tests/test_comm_operators.py tests/test_profile.py

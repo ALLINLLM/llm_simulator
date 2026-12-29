@@ -174,7 +174,7 @@ $$
 
 ## 5. 算例：8 张 H200 如何分配？
 
-复现 [示例配置](../../../examples/search.yaml) 中的 Qwen2.5-7B 模拟结果：
+复现 [示例配置](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) 中的 Qwen2.5-7B 模拟结果：
 
 ```bash
 .venv/bin/llmsim search -c examples/search.yaml --mode disaggregated -o out/pd-ratio
@@ -222,7 +222,7 @@ $$
 
 实际方案要满足 $N_P,N_D\ge1$ 且为整数，$N_Pg_P+N_Dg_D\le G$。若 P 为 TP4、D 为 TP2，实例比 3:1 对应 **12:2 即 6:1 的卡数比**，而不是 3:1。
 
-每次改变实例数或拓扑，都需要重新计算 Batch、TTFT 和 TPOT。当前[搜索实现](../../../src/llmsim/deploy/search/)枚举候选整数对，而不是将连续目标直接四舍五入：
+每次改变实例数或拓扑，都需要重新计算 Batch、TTFT 和 TPOT。当前[搜索实现](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/deploy/search)枚举候选整数对，而不是将连续目标直接四舍五入：
 
 1. 先检查并行合法性、显存、最大上下文、总卡数和 Decode 并发容量。
 2. 共享链路按每请求 $t_{KV}$ 毫秒建模。池级请求吞吐和系统输出吞吐为：
@@ -242,4 +242,4 @@ $$
 - **长短请求混合、连续批处理或投机解码**：以同一统计窗口的实际完成请求数和有效输出 token 为准。不要使用 `max_num_seqs` 代替有效 Batch，也不要把分别测得的 P99 TTFT、P99 TPOT 当成平均服务时间。
 - **链路已饱和**：若 $1000/t_{KV}$ 小于两池能力，继续增加 P 或 D 实例无法提高端到端吞吐。优先检查 KV 传输和带宽预算。
 
-本例为离线估算，不是生产环境的 P99 保证。相关文档：[并行配置](README.md) · [自动部署搜索](../search/README.md) · [部署搜索复现基线](../../claude-project-handoff.md#reproduce)。
+本例为离线估算，不是生产环境的 P99 保证。相关文档：[并行配置](README.md) · [自动部署搜索](../search/README.md) · [部署搜索复现基线](../../maintenance/claude-project-handoff.md#reproduce)。

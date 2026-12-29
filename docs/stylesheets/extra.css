@@ -1,0 +1,24 @@
+:root {
+  --llmsim-blue: #2563eb;
+  --llmsim-green: #16a34a;
+}
+
+.md-typeset h1 {
+  font-weight: 700;
+}
+
+.md-typeset h2 {
+  margin-top: 2rem;
+}
+
+.md-typeset .admonition {
+  border-radius: 0.5rem;
+}
+
+.md-typeset code {
+  border-radius: 0.25rem;
+}
+
+.md-typeset .grid.cards > ul > li {
+  border-radius: 0.6rem;
+}

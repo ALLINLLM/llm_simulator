@@ -66,4 +66,4 @@ assert calculate_hbm_bandwidth_gbps(8, 1024, 8) == 8192  # 单位示例，不是
 
 `hardware: {backend: mi355x}` 等选择设备参数，并不安装 ROCm 或选择实际 kernel。vLLM 组合 PCP+DCP 的命令模板识别 `vendor: amd`，生成 `--kv-cache-dtype fp8`，不同于 NVIDIA 模板。是否适用仍需在目标 ROCm、框架、模型和注意力后端组合上确认。通用 FP4 只用于估算。
 
-源码：[AMD 算力模板](../../../src/llmsim/backends/gpu/amd.py) · [硬件 YAML](../../../src/llmsim/backends/gpu_backends.yaml)。参考：[AMD Instinct 规格](https://www.amd.com/en/products/specifications/accelerators.html) · [ROCm WMMA 示例](https://rocm.blogs.amd.com/software-tools-optimization/mi450-asm-fp4-gemm-opt/README.html)。
+源码：[AMD 算力模板](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/gpu/amd.py) · [硬件 YAML](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/gpu_backends.yaml)。参考：[AMD Instinct 规格](https://www.amd.com/en/products/specifications/accelerators.html) · [ROCm WMMA 示例](https://rocm.blogs.amd.com/software-tools-optimization/mi450-asm-fp4-gemm-opt/README.html)。

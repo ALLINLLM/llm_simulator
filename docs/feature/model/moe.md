@@ -8,7 +8,7 @@
 
 ## 1. 先看一个可复现实验
 
-从仓库根目录运行，[示例配置](../../../examples/analyze_shared_ep.yaml) 使用本地 DeepSeek V3 配置，不下载权重。
+从仓库根目录运行，[示例配置](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_shared_ep.yaml) 使用本地 DeepSeek V3 配置，不下载权重。
 
 ```bash
 export HF_HUB_OFFLINE=1 MODELSCOPE_OFFLINE=1
@@ -55,7 +55,7 @@ printf '报告目录：%s\n' "$OUT"
 
 无 EP 时省略 Dispatch/Combine，专家 GEMM 直接消费四维展开张量；TP 已切分专家中间维。EP 开启时切分专家轴，不再把同一权重除以 TP。量化和普通 GroupMatmul 都使用 `[...,K_in] → [...,N]`，不能因为输入恰好是三维就再插入 TopK。
 
-[ExpertLoad](../../../src/llmsim/model/operators/expert_load.py) 是不可变的单次路由统计。阶段图按本次输入重算，GateUp 和 Down 通过 `expert_source` 关联同一份统计；不同层、分块、Prefill 和 Decode 不能跨调用复用命中集合。`graph.json` 中两个 GEMM 的 `active_experts` 应一致，但权重矩阵大小通常不同。
+[ExpertLoad](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/operators/expert_load.py) 是不可变的单次路由统计。阶段图按本次输入重算，GateUp 和 Down 通过 `expert_source` 关联同一份统计；不同层、分块、Prefill 和 Decode 不能跨调用复用命中集合。`graph.json` 中两个 GEMM 的 `active_experts` 应一致，但权重矩阵大小通常不同。
 
 ## 3. 从专家池请求数计算命中期望
 
@@ -96,7 +96,7 @@ Down FLOPs   = 2 × M × I × H
 
 ## 4. HBM 字节、带宽下限和显存容量
 
-[GroupMatmulOperator](../../../src/llmsim/model/operators/matrix_operator.py) 对每次调用采用以下理想复用假设：命中专家的本地权重从 HBM 读取一次。若 B 是 `[E_local,K_in,N]` 或它的转置布局，`B 读取字节 = active_experts × K_in × N × 权重元素字节`。没有命中统计的独立算子保留全量读取行为。
+[GroupMatmulOperator](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/operators/matrix_operator.py) 对每次调用采用以下理想复用假设：命中专家的本地权重从 HBM 读取一次。若 B 是 `[E_local,K_in,N]` 或它的转置布局，`B 读取字节 = active_experts × K_in × N × 权重元素字节`。没有命中统计的独立算子保留全量读取行为。
 
 | 输入 | 普通 GEMM 下标 | 量化 GEMM 下标 | 读取规则 |
 |---|---:|---:|---|
@@ -116,7 +116,7 @@ Down FLOPs   = 2 × M × I × H
 
 这是静态估算，不读取真实 `topk_ids`。普通、分组或哈希路由目前都采用均匀近似；未模拟专家热点、冗余放置、专家间负载倾斜、跨步缓存、Tile 重载或最慢 rank。`F/P` 是融合共享专家随 EP 分布的平均值，不等同于每卡复制共享专家。若以后接入实际路由直方图，应在路由统计层用 `sum(count > 0)` 统计不同专家数，用 `sum(count)` 统计任务数，不能在 GEMM 内根据输入维数重新猜测。
 
-主要入口：[MoE 层](../../../src/llmsim/model/layers/moe.py) · [阶段图](../../../src/llmsim/model/structure/ir.py) · [权重读取下限](../../../src/llmsim/model/models/base.py) · [Profile](../../../src/llmsim/profile/report.py)。
+主要入口：[MoE 层](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/moe.py) · [阶段图](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/structure/ir.py) · [权重读取下限](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/models/base.py) · [Profile](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/profile/report.py)。
 
 ```bash
 HF_HUB_OFFLINE=1 MODELSCOPE_OFFLINE=1 uv run --locked --extra dev pytest -q \

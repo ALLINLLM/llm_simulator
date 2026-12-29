@@ -1,8 +1,8 @@
 # 场景配置与校准
 
-[功能索引](../README.md) · [设备标定](../../../src/llmsim/backends/calibration.yaml) · [策略校准](../../../src/llmsim/config/calibration.yaml) · [配置解析代码](../../../src/llmsim/config/config.py)
+[功能索引](../README.md) · [设备标定](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/calibration.yaml) · [策略校准](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/config/calibration.yaml) · [配置解析代码](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/config/config.py)
 
-一个场景由模型、硬件、框架、请求负载组成。建议从 [search.yaml](../../../examples/search.yaml) 复制后修改，先运行 `analyze`，再用 `profile` 验证实际批量和各步的形状。
+一个场景由模型、硬件、框架、请求负载组成。建议从 [search.yaml](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) 复制后修改，先运行 `analyze`，再用 `profile` 验证实际批量和各步的形状。
 
 ## 1. 完整的分析场景
 
@@ -86,9 +86,9 @@ assert 128 // sg.attention_tp_size == 64  # 每卡投影 64 头，非 32 头
 
 ## 3. 用实测结果校准
 
-[硬件标定](../../../src/llmsim/backends/calibration.yaml) 和 [策略校准](../../../src/llmsim/config/calibration.yaml) 独立加载，互不替换。两者均可只写改动项；例如只写 `fragmentation.kv_frag_ratio` 不会清空同组的激活系数。硬件配置由 [HardwareConfig](../../../src/llmsim/backends/hardware.py) 解析，策略文件由 [config/calibration.py](../../../src/llmsim/config/calibration.py) 解析。完整实验见[降低有效 HBM 带宽](../../training/labs.md)。
+[硬件标定](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/calibration.yaml) 和 [策略校准](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/config/calibration.yaml) 独立加载，互不替换。两者均可只写改动项；例如只写 `fragmentation.kv_frag_ratio` 不会清空同组的激活系数。硬件配置由 [HardwareConfig](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/hardware.py) 解析，策略文件由 [config/calibration.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/config/calibration.py) 解析。完整实验见[降低有效 HBM 带宽](../../training/labs.md)。
 
-以下命令演示用[CPU 文件](../../../src/llmsim/backends/cpu_scheduler.yaml)覆盖场景：
+以下命令演示用[CPU 文件](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/cpu_scheduler.yaml)覆盖场景：
 
 ```bash
 llmsim analyze -c examples/analyze_parallel.yaml --cpu-yaml src/llmsim/backends/cpu_scheduler.yaml -o out/config/cpu
@@ -103,4 +103,4 @@ llmsim analyze -c examples/analyze_parallel.yaml --cpu-yaml src/llmsim/backends/
 
 校准顺序：先固定模型精度、并行度、ISL/OSL、Batch 和硬件；用单卡算例区分算力与 HBM 限制，再用多卡测试拟合链路启动和带宽，最后校验完整 TTFT/TPOT。每次只改一类系数，用另一组负载验证。不要通过提高计算利用率来抵消错误的卡数、KV 长度或排队时间。
 
-检查入口：[配置测试](../../../tests/test_sim_config.py) · [性能测试](../../../tests/test_compute.py) · [流水线与独立负载测试](../../../tests/test_pipeline.py)。
+检查入口：[配置测试](https://github.com/ALLINLLM/llm_simulator/blob/main/tests/test_sim_config.py) · [性能测试](https://github.com/ALLINLLM/llm_simulator/blob/main/tests/test_compute.py) · [流水线与独立负载测试](https://github.com/ALLINLLM/llm_simulator/blob/main/tests/test_pipeline.py)。

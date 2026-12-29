@@ -6,7 +6,7 @@
 
 ## 1. 先定约束，再选目标
 
-打开 [search.yaml](../../examples/search.yaml)。`world_size: [1, 8]` 是所有实例合计的物理卡数范围。`max_ttft_ms: 800`、`max_tpot_ms: 20` 是延迟上限，`min_tps: 0` 表示本次没有最低系统吞吐要求。`mode: both` 同时比较：
+打开 [search.yaml](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml)。`world_size: [1, 8]` 是所有实例合计的物理卡数范围。`max_ttft_ms: 800`、`max_tpot_ms: 20` 是延迟上限，`min_tps: 0` 表示本次没有最低系统吞吐要求。`mode: both` 同时比较：
 
 - **合部署（colocated）**：同一实例池轮流处理两个阶段，省去跨池交接。模型按每请求服务时间相加估计 `RPS = 1 / (1/R_P + 1/R_D)`。
 - **分离部署（disaggregated）**：Prefill 池把 KV 交给 Decode 池。两侧可选不同并行拓扑，稳态 `RPS = min(R_P, R_D, R_KV)`。最慢的一环决定整条路径的能力。

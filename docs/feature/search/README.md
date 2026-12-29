@@ -14,18 +14,18 @@ llmsim search -c examples/analyze_qwen.yaml -o out/search/custom --mode both \
   --ranks 1 8 --prompt-tokens 2048 --max-ttft-ms 1500 --max-tpot-ms 20 --min-tps 0
 ```
 
-第一条使用[完整示例](../../../examples/search.yaml)，第二条给普通分析配置补上搜索约束。搜索前仍会解析基础场景，因此初始模型路径、硬件与并行组合也必须合法。
+第一条使用[完整示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml)，第二条给普通分析配置补上搜索约束。搜索前仍会解析基础场景，因此初始模型路径、硬件与并行组合也必须合法。
 
 ## 2. 搜索空间与默认值
 
-`from llmsim.deploy.search import search_deployments` 入口不变。[api.py](../../../src/llmsim/deploy/search/api.py) 串起以下模块：
+`from llmsim.deploy.search import search_deployments` 入口不变。[api.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/deploy/search/api.py) 串起以下模块：
 
-- [constraints.py](../../../src/llmsim/deploy/search/constraints.py) 校验参数，调用模型的拓扑约束，按卡数、TTFT、TPOT、TPS 的顺序记录首个不满足的方案约束。
-- [candidates.py](../../../src/llmsim/deploy/search/candidates.py) 枚举并评估实例池，检查显存及并发，产生合部署与 PD 组合。
-- [plans.py](../../../src/llmsim/deploy/search/plans.py) 定义 `Pool`、`Plan`，估算服务能力、KV 传输瓶颈和供需比。
-- [ranking.py](../../../src/llmsim/deploy/search/ranking.py) 对满足约束的方案逐个更新五个目标的最优值。排序键完全相同时，保留先生成的方案。
+- [constraints.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/deploy/search/constraints.py) 校验参数，调用模型的拓扑约束，按卡数、TTFT、TPOT、TPS 的顺序记录首个不满足的方案约束。
+- [candidates.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/deploy/search/candidates.py) 枚举并评估实例池，检查显存及并发，产生合部署与 PD 组合。
+- [plans.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/deploy/search/plans.py) 定义 `Pool`、`Plan`，估算服务能力、KV 传输瓶颈和供需比。
+- [ranking.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/deploy/search/ranking.py) 对满足约束的方案逐个更新五个目标的最优值。排序键完全相同时，保留先生成的方案。
 
-Search 负责候选枚举、预算和 SLA 排序。候选与单场景分析共用 [estimate_compute](../../../src/llmsim/sim/analysis.py)，直接读取批量和时延，不依赖 Excel 行顺序或 Profile 报表。先用 [ParallelConfig.required_cards](../../../src/llmsim/model/structure/parallel.py) 排除超预算拓扑，再通过 `ArchProfile.validate_parallel` 执行与构图、分析及 Profile 相同的模型约束。更换 TP、Attention TP 或 EP 时重建权重。共享专家池改变 DP 时也要重新评估 EP 和显存；拒绝原因按模型返回的 `LayoutError.reason` 统计。
+Search 负责候选枚举、预算和 SLA 排序。候选与单场景分析共用 [estimate_compute](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/analysis.py)，直接读取批量和时延，不依赖 Excel 行顺序或 Profile 报表。先用 [ParallelConfig.required_cards](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/structure/parallel.py) 排除超预算拓扑，再通过 `ArchProfile.validate_parallel` 执行与构图、分析及 Profile 相同的模型约束。更换 TP、Attention TP 或 EP 时重建权重。共享专家池改变 DP 时也要重新评估 EP 和显存；拒绝原因按模型返回的 `LayoutError.reason` 统计。
 
 以下是可放在场景 YAML 顶层的 `search` 片段：
 
@@ -55,7 +55,7 @@ search:
 | `pcp_sizes`、`dcp_sizes` | 默认分别沿用基础并行配置，不会自动尝试所有 CP 组合。要比较关闭和启用，列表应包含 1。 |
 | `kv_bandwidth_gbps`、`kv_latency_us` | 跨池**共享有效**带宽，默认 50 GB/s；单请求启动延迟默认 10 μs。不同于 TP/PP 的卡间带宽。 |
 
-命令行只覆盖暴露出来的字段；并行候选列表及跨池链路参数请写进 YAML。模型、设备型号、量化、分块策略、SP 和 EP 开关不随搜索改变。独立 EP 按候选单段组宽调整；若基线为[跨 DP 共享专家池](../../../examples/analyze_shared_ep.yaml)，则每个候选用 `EP = 单段组宽 × 实例数` 重建专家分片并复核显存。即使单副本无法容纳权重，也继续检查更多实例。实例数由搜索枚举，不固定为基线 DP。每池内部采用同一拓扑，P 和 D 可选择不同拓扑，但不能在一次搜索中指定两种硬件。
+命令行只覆盖暴露出来的字段；并行候选列表及跨池链路参数请写进 YAML。模型、设备型号、量化、分块策略、SP 和 EP 开关不随搜索改变。独立 EP 按候选单段组宽调整；若基线为[跨 DP 共享专家池](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_shared_ep.yaml)，则每个候选用 `EP = 单段组宽 × 实例数` 重建专家分片并复核显存。即使单副本无法容纳权重，也继续检查更多实例。实例数由搜索枚举，不固定为基线 DP。每池内部采用同一拓扑，P 和 D 可选择不同拓扑，但不能在一次搜索中指定两种硬件。
 
 ## 3. 读取推荐结果
 
@@ -104,4 +104,4 @@ for name, plans in result['recommendations'].items():
 
 计数覆盖拓扑、池和组合三个层次，不是互斥的全局候选总数。`search` 选项错误（如未知键）会打印错误并返回 2，这与无解不同。搜索仅在所选离散空间内最优，不保证真实引擎能运行每个组合。
 
-实现：[搜索包](../../../src/llmsim/deploy/search/) · [CLI](../../../src/llmsim/cli/main.py) · [小规模穷举与边界测试](../../../tests/test_search.py)。
+实现：[搜索包](https://github.com/ALLINLLM/llm_simulator/tree/main/src/llmsim/deploy/search) · [CLI](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/cli/main.py) · [小规模穷举与边界测试](https://github.com/ALLINLLM/llm_simulator/blob/main/tests/test_search.py)。

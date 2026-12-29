@@ -4,7 +4,7 @@
 
 `profile` 根据静态计算图生成两张工作表。它不启动推理服务，不采集 GPU 或 NPU 硬件计数器。数据在导出时已算好，手工改表不会触发重新模拟。
 
-`profile` 是计时结果的消费者。逐算子 Roofline、阶段汇总和 PP 关键路径由 [sim/timing.py](../../../src/llmsim/sim/timing.py) 计算；[硬件后端](../../../src/llmsim/backends/hardware.py) 提供互联带宽和设备标定，[模拟层](../../../src/llmsim/sim/calibration.py) 应用算力利用率、PP 折扣和投机加速。调整时延假设时先区分 `hardware.calib_yaml` 与顶层 `calib_yaml`，见[教学卡实验](../../training/labs.md)。工作量错误要回查模型，列名、分组或排版问题才修改报表。
+`profile` 是计时结果的消费者。逐算子 Roofline、阶段汇总和 PP 关键路径由 [sim/timing.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/timing.py) 计算；[硬件后端](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/hardware.py) 提供互联带宽和设备标定，[模拟层](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/calibration.py) 应用算力利用率、PP 折扣和投机加速。调整时延假设时先区分 `hardware.calib_yaml` 与顶层 `calib_yaml`，见[教学卡实验](../../training/labs.md)。工作量错误要回查模型，列名、分组或排版问题才修改报表。
 
 ## 1. 生成与定位
 
@@ -37,9 +37,9 @@ llmsim profile -c examples/analyze_deepseek_v3_ep.yaml -o out/profile/ep --expan
 
 **例：FP8 GEMM**。`x_quant; x_scale; weight_quant; weight_scale` 对应 `fp8; fp32; fp8; fp32`，输出可为 `bf16`，计费精度仍为 `fp8`。矩阵按主运算选档；`FP32 等效` 是向量成本代理。缺少向量峰值时使用 BF16 矩阵峰值的 1/16 并在备注说明。详见[量化规则](../model/memory-quantization.md)。
 
-**例：Decode 的 Q 头数为什么变多？** 在 [DeepSeek V3 TP8 示例](../../../examples/analyze_deepseek_v3_ep.yaml) 的 `framework.parallel` 中增加 `dcp_size: 4`。总 Q 头数为 128 时，投影仍按 TP8 切分，每卡 16 头。MLA 吸收后的 Q 每头宽 576，因此 `dcp_q_gather` 的输入末维为 `16 × 576 = 9216`，输出为 `64 × 576 = 36864`，与 `attn_mla` 输入一致。此处 `dcp_tp_group_size=4` 是收集组宽，`decode_head_parallel_size=2` 才是 Attention 计算时的头切分度。`dcp_output_scatter` 将结果恢复为每卡 16 头。不要将这一扩头倍数用于普通 FFN 或显存中的 KV 头数。
+**例：Decode 的 Q 头数为什么变多？** 在 [DeepSeek V3 TP8 示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v3_ep.yaml) 的 `framework.parallel` 中增加 `dcp_size: 4`。总 Q 头数为 128 时，投影仍按 TP8 切分，每卡 16 头。MLA 吸收后的 Q 每头宽 576，因此 `dcp_q_gather` 的输入末维为 `16 × 576 = 9216`，输出为 `64 × 576 = 36864`，与 `attn_mla` 输入一致。此处 `dcp_tp_group_size=4` 是收集组宽，`decode_head_parallel_size=2` 才是 Attention 计算时的头切分度。`dcp_output_scatter` 将结果恢复为每卡 16 头。不要将这一扩头倍数用于普通 FFN 或显存中的 KV 头数。
 
-**例：SGLang TP4、PCP2**。在 [DeepSeek V3.2 示例](../../../examples/analyze_cp.yaml) 中将 `framework.name` 改为 `sglang`，将整个 `framework.parallel` 替换为 `{tp_size: 4, pcp_size: 2}`。Prefill 的 `本地序长` 为 2048，`每卡查询序长` 为 1024。检查 `mla_q_b`、`mla_o_proj` 的输入均为 1024 行，O 的归约组宽为 2；`pcp_ffn_gather` 后的 `gateup_proj` 为 2048 行。Decode 仍用 Attention TP2 的权重，每请求只投影 1 行。详见[投影权重及通信规则](../parallel/README.md)。
+**例：SGLang TP4、PCP2**。在 [DeepSeek V3.2 示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_cp.yaml) 中将 `framework.name` 改为 `sglang`，将整个 `framework.parallel` 替换为 `{tp_size: 4, pcp_size: 2}`。Prefill 的 `本地序长` 为 2048，`每卡查询序长` 为 1024。检查 `mla_q_b`、`mla_o_proj` 的输入均为 1024 行，O 的归约组宽为 2；`pcp_ffn_gather` 后的 `gateup_proj` 为 2048 行。Decode 仍用 Attention TP2 的权重，每请求只投影 1 行。详见[投影权重及通信规则](../parallel/README.md)。
 
 **跨阶段核对**：Prefill（含稀疏 Attention）用 `attention_tp_size`，Decode 用 `decode_head_parallel_size`。以 TP8、DCP4 为例，Prefill 是 16 头而不是 64 头，即便尾块只有一个 token 也不会切换为 Decode。需要跨卡通信时，模型直接生成相应的 Gather 或输出归约；纯布局视图不计通信。可用[阶段图示例](../layer/graph.md)核对 `num_heads` 与形状。
 
@@ -85,4 +85,4 @@ finally:
     book.close()
 ```
 
-实现：[成本模型](../../../src/llmsim/sim/timing.py) · [汇总和热点](../../../src/llmsim/profile/report.py) · [Excel 写入](../../../src/llmsim/profile/xlsx.py)。验证：`pytest -q tests/test_profile.py tests/test_pipeline.py`。
+实现：[成本模型](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/timing.py) · [汇总和热点](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/profile/report.py) · [Excel 写入](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/profile/xlsx.py)。验证：`pytest -q tests/test_profile.py tests/test_pipeline.py`。

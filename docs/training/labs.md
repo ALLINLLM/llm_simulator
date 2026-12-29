@@ -75,7 +75,7 @@ Decode 的 Attention 时间翻倍，但整个 Decode 步并没有精确翻倍，
 | [设备目录](lab/devices.yaml) | `hardware.gpu_yaml` | 在 `backends` 下定义小写键，用 `hardware.backend` 选择；写单卡稠密 TFLOPS、GB、GB/s。自定义目录整张替换，不追加。 |
 | [设备标定](lab/hardware.yaml) | `hardware.calib_yaml` | 计算、HBM、链路利用率及启动延迟。`per_backend` 匹配显示名 `Lab Card`，不是键 `lab`。 |
 | [场景策略](lab/policy.yaml) | 顶层 `calib_yaml` | 框架利用率、PP 折扣、缓存与碎片等。两份校准都可只写改动项。 |
-| [CPU 参数](../../src/llmsim/backends/cpu_scheduler.yaml) | `hardware.cpu` 或 `--cpu-yaml` | 文件中直接写调度字段。命令行文件替代整个场景 CPU 块，省略的字段取内置值。 |
+| [CPU 参数](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/cpu_scheduler.yaml) | `hardware.cpu` 或 `--cpu-yaml` | 文件中直接写调度字段。命令行文件替代整个场景 CPU 块，省略的字段取内置值。 |
 
 算力利用率按设备显示名、框架名、通用值依次选第一个命中项，多段 PP 再乘段内折扣。带宽字段虽以 `gbps` 结尾，输入单位是 **GB/s**；若资料写 400 Gb/s，需先除以 8，理论上限 50 GB/s，实际有效值还需测量。
 
@@ -93,7 +93,7 @@ PY
 llmsim analyze -c "$OUT/short.yaml" -o "$OUT/short"
 ```
 
-[DeepSeek V3 TP8、EP8](../../examples/analyze_deepseek_v3_ep.yaml) 的单卡权重约 98.99 GB。默认按模型位置上限 163,840 和 64 条序列预留，KV 就有 368.43 GB，总量约 485.97 GB，`memory.fits_single=false`。报告仍能输出 TTFT，不能据此部署。
+[DeepSeek V3 TP8、EP8](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v3_ep.yaml) 的单卡权重约 98.99 GB。默认按模型位置上限 163,840 和 64 条序列预留，KV 就有 368.43 GB，总量约 485.97 GB，`memory.fits_single=false`。报告仍能输出 TTFT，不能据此部署。
 
 如果服务合同允许把**最大上下文**改为 8192，KV 降到 18.42 GB，每卡总量约 118.46 GB。当前请求仍是 2048 输入、512 输出，计时不变。这个实验改变了允许服务的范围，不是免费优化。若确实要支持原长度，应重新评估并发、分片、设备容量及实机余量。
 
@@ -116,8 +116,8 @@ for case in ('sp', 'expanded', 'cp'):
 PY
 ```
 
-- [Qwen TP4 × DP2](../../examples/analyze_parallel.yaml)：查看 `reducescatter`、局部 Norm、`allgather`。主激活由 `[4,2048,3584]` 变为 `[1,2048,3584]` 再恢复。折叠图 22 个节点，展开图 512 个节点；不要拿节点数当调用次数。`--expand` 便于逐层排查，不是加速开关。
-- [DeepSeek V3.2](../../examples/analyze_cp.yaml)：Prefill 首块 `width=2048`、`seq=512`，是 PCP4 分担查询的结果。`graph.json` 展示首个 Prefill 块，不能据此推断 Decode 没有 DCP。用 `profile` 的 Decode 行查看 KV 长度及通信。
+- [Qwen TP4 × DP2](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_parallel.yaml)：查看 `reducescatter`、局部 Norm、`allgather`。主激活由 `[4,2048,3584]` 变为 `[1,2048,3584]` 再恢复。折叠图 22 个节点，展开图 512 个节点；不要拿节点数当调用次数。`--expand` 便于逐层排查，不是加速开关。
+- [DeepSeek V3.2](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_cp.yaml)：Prefill 首块 `width=2048`、`seq=512`，是 PCP4 分担查询的结果。`graph.json` 展示首个 Prefill 块，不能据此推断 Decode 没有 DCP。用 `profile` 的 Decode 行查看 KV 长度及通信。
 
 ## 实验 5：专家、混合精度与无图路径
 
@@ -130,9 +130,9 @@ done
 
 | 示例 | 去哪里看 | 应发现什么 |
 |---|---|---|
-| [共享专家池](../../examples/analyze_shared_ep.yaml) | Excel 筛选 Decode、`moe_gateup` | 5 条请求，33 个常驻槽位，5.625 个有效专家对，分配 6 行，命中约 4.82。每卡总量约 106.10 GB。 |
-| [混合精度](../../examples/analyze_mixed_dtype.yaml) | `model.json.dtypes` 与 Excel 输入 dtype | `bf16`、`fp8`、`fp8_e4m3` 并存。这是微型结构例子，不适合作为大模型吞吐宣传。 |
-| [DeepSeek V4.1](../../examples/analyze_deepseek_v41.yaml) | `report.json` 的 `memory`，随后查稀疏层 | 约 212.91 GB/卡，超过 H200 的 141 GB；图能构建不代表容量可行。 |
-| [Kimi 解析示例](../../examples/analyze_kimi.yaml) | 分析报告、热点页的无图说明 | 容量约 266.54 GB/卡，也超限。没有 `graph.json` 是因为只支持解析估算，不是因为超容。 |
+| [共享专家池](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_shared_ep.yaml) | Excel 筛选 Decode、`moe_gateup` | 5 条请求，33 个常驻槽位，5.625 个有效专家对，分配 6 行，命中约 4.82。每卡总量约 106.10 GB。 |
+| [混合精度](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_mixed_dtype.yaml) | `model.json.dtypes` 与 Excel 输入 dtype | `bf16`、`fp8`、`fp8_e4m3` 并存。这是微型结构例子，不适合作为大模型吞吐宣传。 |
+| [DeepSeek V4.1](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_deepseek_v41.yaml) | `report.json` 的 `memory`，随后查稀疏层 | 约 212.91 GB/卡，超过 H200 的 141 GB；图能构建不代表容量可行。 |
+| [Kimi 解析示例](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/analyze_kimi.yaml) | 分析报告、热点页的无图说明 | 容量约 266.54 GB/卡，也超限。没有 `graph.json` 是因为只支持解析估算，不是因为超容。 |
 
 排错时先查路径和设备名，再查 `issues`、`fits_single`、实际批量和工作量，最后才调校准系数。换模型时使用新输出目录，避免把上次留下的图当作本次结果。

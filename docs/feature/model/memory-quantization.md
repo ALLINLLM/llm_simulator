@@ -34,7 +34,7 @@ for c in report['model']['weights']['components']:
 | `overhead_gb` | 当前按 KV 容量乘 `fragmentation.kv_frag_ratio` 估计，不包含所有运行库和临时工作区。 |
 | `traffic_gb` | 单请求图的访存量估计，不加入上述容量和。与按实际 Batch、历史 KV 和重复次数计算的 Profile 不同。 |
 
-[激活估算](../../../src/llmsim/model/statistics/capacity.py) 在容量窗口上重新检查真实布局。只有图中存在 `ReduceScatter → Norm → AllGather` 区间才启用 SP 折扣：`(1 − f) + f / 实际组宽`，其中 `f` 来自 `fragmentation.sp_activation_fraction`。没有匹配、未达到阈值或无图时，`per_card_detail.sp_size=1`，不给折扣。`activation_peak_bytes` 保留阶段图参数，以便后续按张量生命周期估算峰值。`ParallelConfig.kv_rows` 统一用于容量和 Decode 历史分片。
+[激活估算](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/statistics/capacity.py) 在容量窗口上重新检查真实布局。只有图中存在 `ReduceScatter → Norm → AllGather` 区间才启用 SP 折扣：`(1 − f) + f / 实际组宽`，其中 `f` 来自 `fragmentation.sp_activation_fraction`。没有匹配、未达到阈值或无图时，`per_card_detail.sp_size=1`，不给折扣。`activation_peak_bytes` 保留阶段图参数，以便后续按张量生命周期估算峰值。`ParallelConfig.kv_rows` 统一用于容量和 Decode 历史分片。
 
 `total_gb <= vram_per_card_gb` 时 `fits_single` 才为真。`cards_needed` 是含 DP 的部署卡数粗略下界（单副本容量与拓扑下界取大后乘 DP）；`per_card_detail.total_cards` 仍是单副本卡数。该下界不是能直接采用的 TP 数。仅增加 DP 不会缩小每卡权重；跨 DP 共享专家池时，增大 EP 可以减少每卡常驻的专家数。PP 分层不均、首尾大词表、缓存页和通信工作区都会影响实际峰值，部署需留余量。
 
@@ -53,11 +53,11 @@ $$
 
 ## 3. 区分三类精度
 
-模型量化的统一入口是 `from llmsim.model.metadata import QuantSpec, DTYPE_BYTES`。由 [QuantSpec](../../../src/llmsim/model/metadata/quant.py) 解析 checkpoint 配置、确定运行时 Scale 精度并估算字节数。[dtypes.py](../../../src/llmsim/model/metadata/dtypes.py) 维护单元素字节表、组件精度优先级，以及“支持块 Scale”和“默认插入激活量化”两组不同的精度。例如 INT4 属于前者但不属于后者。
+模型量化的统一入口是 `from llmsim.model.metadata import QuantSpec, DTYPE_BYTES`。由 [QuantSpec](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/metadata/quant.py) 解析 checkpoint 配置、确定运行时 Scale 精度并估算字节数。[dtypes.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/metadata/dtypes.py) 维护单元素字节表、组件精度优先级，以及“支持块 Scale”和“默认插入激活量化”两组不同的精度。例如 INT4 属于前者但不属于后者。
 
-实际权重及 Scale 的轴切分在 [WeightSpec](../../../src/llmsim/model/layers/core.py)，在线 Quant 算子的 Shape、FLOPs 和访存在 [通用算子](../../../src/llmsim/model/operators/common_operator.py)。
+实际权重及 Scale 的轴切分在 [WeightSpec](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/core.py)，在线 Quant 算子的 Shape、FLOPs 和访存在 [通用算子](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/operators/common_operator.py)。
 
-1. **模型及权重组**：见 [混合精度 config.json](../../../examples/models/mixed-dtype/config.json)。`quantization_config.layer_dtypes` 可设 `attention`、`mlp`、`experts`、`embed`、`lm_head` 等。专家显式组配置优先于 `expert_dtype`，否则使用构造器默认。固定和显式组件不因运行时设置统一重算。
+1. **模型及权重组**：见 [混合精度 config.json](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/models/mixed-dtype/config.json)。`quantization_config.layer_dtypes` 可设 `attention`、`mlp`、`experts`、`embed`、`lm_head` 等。专家显式组配置优先于 `expert_dtype`，否则使用构造器默认。固定和显式组件不因运行时设置统一重算。
 2. **场景默认精度**：`framework.quant` 接受 `bf16`、`fp16`、`fp8`、`fp4`、`int8`、`int4`。省略时以模型量化方法为准。它不是 checkpoint 转换工具，不能保证逐张量均变为该精度。查看 `model.json.dtypes` 和明细中的实际输入。
 3. **计费精度**：选择矩阵或向量算力档位。`fp8_e4m3` 和 `fp8_e5m2` 共用 FP8 峰值，Scale 用 FP32 并不让 GEMM 改按 FP32 计时。细节见 [Profile](../profile/README.md)。
 
@@ -73,4 +73,4 @@ $$
 - KV 占主导：检查 `max_model_len`、`max_num_seqs`、beam 和合法的 DCP 组。不能为了通过检查把上下文预算降至业务需求以下。
 - 激活占主导：比较不同 chunk 大小与 SP 阈值，并检查 [PP 延迟影响](../parallel/README.md)。
 
-源码：[memory.py](../../../src/llmsim/sim/memory.py) · [weights.py](../../../src/llmsim/model/statistics/weights.py) · [quant.py](../../../src/llmsim/model/metadata/quant.py)。回归：`pytest -q tests/test_memory.py tests/test_stats.py tests/test_quant.py tests/test_mixed_dtype_weights.py`。
+源码：[memory.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/sim/memory.py) · [weights.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/statistics/weights.py) · [quant.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/metadata/quant.py)。回归：`pytest -q tests/test_memory.py tests/test_stats.py tests/test_quant.py tests/test_mixed_dtype_weights.py`。

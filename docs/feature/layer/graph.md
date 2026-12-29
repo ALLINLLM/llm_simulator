@@ -46,7 +46,7 @@ for prefill in (True, False):
 
 预期 Prefill 为 `16 [1, 2048, 9216]`，Decode 为 `64 [1, 1, 36864]`。本例 Decode 中 `dcp_q_gather` 扩头，Attention 产生局部输出和 LSE，再由 `dcp_lse_gather` 与 `dcp_output_scatter` 恢复投影布局。只需要本地切片时才保留零成本的布局视图。`compute_flops_graph`、`graph_flops_by_kind` 和 `memory_traffic_graph` 的 `kv_len` 接受**全局** Decode 历史长度，由图估算入口按 DCP 分片，不要提前除一次。
 
-**检查 PCP 的顺序**：`infer_shapes(..., seq=...)` 传全局块长，不提前除 PCP。`input_ids` 保留全局有效长度，`x_pos` 对应最长 rank 的本地位置数。[布局展开](../../../src/llmsim/model/layers/parallel/context.py) 在 QKV 前插入 `context_shard`，`context_kv_layout` 恢复有效 KV 长度；SGLang 的 `ffn_input_layout` / `ffn_output_layout` 在普通 TP FFN 前后切换行布局。例如长度 17、SGLang PCP2，QKV、Attention、O 是 9 行，K/V 可见 17 行，FFN 为 17 行，回到残差流仍为 9 行。Decode 不切分当前单行查询；`context_kv_layout` 则按本步可见的历史长度建图。切换 `attention_tp_size` 会改变权重和 Scale，必须重建模型，不能只切换 `for_phase()`。
+**检查 PCP 的顺序**：`infer_shapes(..., seq=...)` 传全局块长，不提前除 PCP。`input_ids` 保留全局有效长度，`x_pos` 对应最长 rank 的本地位置数。[布局展开](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/layers/parallel/context.py) 在 QKV 前插入 `context_shard`，`context_kv_layout` 恢复有效 KV 长度；SGLang 的 `ffn_input_layout` / `ffn_output_layout` 在普通 TP FFN 前后切换行布局。例如长度 17、SGLang PCP2，QKV、Attention、O 是 9 行，K/V 可见 17 行，FFN 为 17 行，回到残差流仍为 9 行。Decode 不切分当前单行查询；`context_kv_layout` 则按本步可见的历史长度建图。切换 `attention_tp_size` 会改变权重和 Scale，必须重建模型，不能只切换 `for_phase()`。
 
 ## 2. 定位一条投影的输入输出
 
@@ -78,7 +78,7 @@ for item in op['inputs'] + op['outputs']:
 4. **GEMM 内维不匹配**：检查 `BT`、输入末维、权重是否已被 TP 切分。量化矩阵乘的权重位于第三个输入，不要把 `x_scale` 当作权重。
 5. **通信数量不符**：TP/EP/PP/SP/CP 通信全部来自阶段图，Profile 不补节点。对比前先确认阶段、批量和当前块长一致。手算单次工作量时考虑 `num_layers` 和 `repeats`，`work` 与 `profile.xlsx` 已乘调用次数，不要再乘。
 
-相关源码：[图装配](../../../src/llmsim/model/structure/ir.py) · [形状驱动](../../../src/llmsim/model/execution/inference.py) · [导出](../../../src/llmsim/graph/dump.py) · [命令输出分支](../../../src/llmsim/engine.py)。
+相关源码：[图装配](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/structure/ir.py) · [形状驱动](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/model/execution/inference.py) · [导出](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/graph/dump.py) · [命令输出分支](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/engine.py)。
 
 ```bash
 pytest -q tests/test_ir.py tests/test_ir_assembly.py tests/test_infershape.py tests/test_dump.py tests/test_dot_dedup.py

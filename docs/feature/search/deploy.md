@@ -70,4 +70,4 @@ llmsim gen-deploy -c out/deploy/decode.yaml --shell -o out/deploy/d
 
 `fp8`、`int8`、`int4` 分别映射到 `fp8`、`bitsandbytes`、`awq`；BF16 / FP16 不额外指定量化参数，通用 FP4 配置拒绝生成命令。命令映射不是量化转换。检查真实 checkpoint 的量化方式、最大上下文、全批 token 预算、显存余量及草稿模型，不能认为模拟字段均已被原样传递。`pp_overlap`、利用率及搜索 SLA 都是仿真输入。
 
-源码：[generator.py](../../../src/llmsim/deploy/generator.py) · [命令行](../../../src/llmsim/cli/main.py)。回归：`pytest -q tests/test_deploy.py tests/test_search.py`。
+源码：[generator.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/deploy/generator.py) · [命令行](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/cli/main.py)。回归：`pytest -q tests/test_deploy.py tests/test_search.py`。

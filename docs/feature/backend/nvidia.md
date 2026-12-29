@@ -28,7 +28,7 @@ H100 和 H200 的 BF16 峰值接近。若 workload 受 KV 读取或权重带宽�
 
 ## 3. 复核数值
 
-[计算配置](../../../src/llmsim/backends/gpu/nvidia.py) 对可明确发射参数的型号使用以下公式。`MAC/core/cycle` 为目标精度下单个 Tensor Core 每周期的标量等效乘加次数，不是指令条数。
+[计算配置](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/gpu/nvidia.py) 对可明确发射参数的型号使用以下公式。`MAC/core/cycle` 为目标精度下单个 Tensor Core 每周期的标量等效乘加次数，不是指令条数。
 
 ```text
 TFLOPS = SM 数 × 每 SM 的 Tensor Core 数 × MAC/core/cycle × 2 × 频率 GHz / 1000
@@ -45,7 +45,7 @@ assert isclose(get_gpu('h100').effective_tflops('bf16'), peak)
 assert get_gpu('rubin').effective_tflops('fp8') == 17500
 ```
 
-H100 SXM 用 132 个 SM、每 SM 4 个 Tensor Core、1.83 GHz 估算 BF16。B300 的 FP4 用整机 108,000 TFLOPS 除以 8；Rubin 用 NVL72 的单系统稠密值除以 72。**不要再乘 2 作为稀疏加速，也不要把整柜数值当作单卡输入。** H20、H200、B200 则直接从 [YAML](../../../src/llmsim/backends/gpu_backends.yaml) 读取。
+H100 SXM 用 132 个 SM、每 SM 4 个 Tensor Core、1.83 GHz 估算 BF16。B300 的 FP4 用整机 108,000 TFLOPS 除以 8；Rubin 用 NVL72 的单系统稠密值除以 72。**不要再乘 2 作为稀疏加速，也不要把整柜数值当作单卡输入。** H20、H200、B200 则直接从 [YAML](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/gpu_backends.yaml) 读取。
 
 ## 4. 部署前核对
 

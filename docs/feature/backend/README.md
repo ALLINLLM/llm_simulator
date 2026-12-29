@@ -16,11 +16,11 @@ llmsim list-backends
 | AMD Instinct GPU | `mi300x`、`mi355x`、`mi450x`、`mi455x` | [WGP、SIMD、WMMA 与 HBM](amd.md) |
 | 华为昇腾 NPU | `910b` | [通用算力映射、精度假设与适用边界](ascend.md) |
 
-以[内置硬件表](../../../src/llmsim/backends/gpu_backends.yaml)和 `list-backends` 实际输出为准。`-` 表示该精度没有配置峰值。数字是单设备、稠密口径的模拟输入，不等于厂商稀疏峰值或应用实测吞吐。
+以[内置硬件表](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/gpu_backends.yaml)和 `list-backends` 实际输出为准。`-` 表示该精度没有配置峰值。数字是单设备、稠密口径的模拟输入，不等于厂商稀疏峰值或应用实测吞吐。
 
 ## 2. 固定负载比较三种平台
 
-以下片段读取 [search.yaml](../../../examples/search.yaml) 的基础配置，统一 BF16、TP2、PP2 和输入负载，只改变后端。去掉场景中的带宽覆盖，使用各自设备表。脚本会创建 `out/devices` 下的三个场景与独立报告目录，不会修改源示例。
+以下片段读取 [search.yaml](https://github.com/ALLINLLM/llm_simulator/blob/main/examples/search.yaml) 的基础配置，统一 BF16、TP2、PP2 和输入负载，只改变后端。去掉场景中的带宽覆盖，使用各自设备表。脚本会创建 `out/devices` 下的三个场景与独立报告目录，不会修改源示例。
 
 ```python
 import json
@@ -83,12 +83,12 @@ llmsim list-backends --gpu-yaml device-catalog.yaml
 
 ## 4. 硬件配置与策略的边界
 
-- [hardware.py](../../../src/llmsim/backends/hardware.py) 解析场景 `hardware` 块，生成 `HardwareConfig`；`link_bandwidth(gpu)` 给计时和搜索提供相同的带宽。`topology` 仅记录标签，不推导交换机或网络跳数。
-- [设备校准](../../../src/llmsim/backends/calibration.yaml) 维护算力利用率、HBM、链路效率与启动延迟。[CPU 文件](../../../src/llmsim/backends/cpu_scheduler.yaml) 维护调度默认值。`--cpu-yaml` 传入的文件替代场景 `hardware.cpu`，缺项从默认值补齐。
-- [策略校准](../../../src/llmsim/config/calibration.yaml) 不包含设备表。使用 [教学卡实验](../../training/labs.md) 可以对照相同算子图、不同有效带宽的时延变化。
+- [hardware.py](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/hardware.py) 解析场景 `hardware` 块，生成 `HardwareConfig`；`link_bandwidth(gpu)` 给计时和搜索提供相同的带宽。`topology` 仅记录标签，不推导交换机或网络跳数。
+- [设备校准](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/calibration.yaml) 维护算力利用率、HBM、链路效率与启动延迟。[CPU 文件](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/cpu_scheduler.yaml) 维护调度默认值。`--cpu-yaml` 传入的文件替代场景 `hardware.cpu`，缺项从默认值补齐。
+- [策略校准](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/config/calibration.yaml) 不包含设备表。使用 [教学卡实验](../../training/labs.md) 可以对照相同算子图、不同有效带宽的时延变化。
 - 复核时看 `report.json.gpu` 的设备规格及 `compute.hardware` 中的配置快照。有图时 `model.json.hardware` 也保存同一份设置。
 
-实现：[目录加载](../../../src/llmsim/backends/catalog.py) · [精度回退](../../../src/llmsim/backends/spec.py) · [峰值公式](../../../src/llmsim/backends/gpu/__init__.py)。
+实现：[目录加载](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/catalog.py) · [精度回退](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/spec.py) · [峰值公式](https://github.com/ALLINLLM/llm_simulator/blob/main/src/llmsim/backends/gpu/__init__.py)。
 
 ```bash
 pytest -q tests/test_backends.py tests/test_gpu_peaks.py
