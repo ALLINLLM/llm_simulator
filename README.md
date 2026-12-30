@@ -46,7 +46,7 @@ llmsim search -c examples/search.yaml -o out/quick/search
 | [并行与流水线](docs/feature/parallel/README.md) | TP、PP、DP、EP、SP、PCP、DCP 的卡数与限制，Decode 逻辑 Head 并行度（HP）及分块计时 |
 | [自动部署搜索](docs/feature/search/README.md) · [命令生成](docs/feature/search/deploy.md) | 约束、候选空间、五种目标、无解排查与部署命令生成 |
 | [PD 实例配比](docs/feature/parallel/pd-instance-ratio-zh.md) | 从 Batch、ISL、OSL、TTFT、TPOT 推导实例比、卡数比和供需平衡度 |
-| [Profile 与热点分析](docs/feature/profile/README.md) | Excel 两张表、计费精度、利用率、通信去重与校准 |
+| [Profile 与热点分析](docs/feature/profile/README.md) | Excel 三张表、可聚合数据、计费精度、利用率、通信去重与校准 |
 | [后端配置](docs/feature/backend/README.md) | [NVIDIA GPU](docs/feature/backend/nvidia.md) · [AMD GPU](docs/feature/backend/amd.md) · [Ascend NPU](docs/feature/backend/ascend.md)；自定义硬件与公平对比 |
 
 ## 命令与输出

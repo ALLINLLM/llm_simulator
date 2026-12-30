@@ -2,7 +2,7 @@
 
 [功能索引](../README.md) · [算子接口](../operator/README.md) · [并行与关键路径](../parallel/README.md) · [校准](../config/README.md)
 
-`profile` 根据静态计算图生成两张工作表。它不启动推理服务，不采集 GPU 或 NPU 硬件计数器。数据在导出时已算好，手工改表不会触发重新模拟。
+`profile` 根据静态计算图生成三张工作表：`算子明细`、`热点分析` 和 `统计汇总`。前两张是正式 Excel Table，可以直接筛选、聚合和使用结构化引用；统计汇总保存 E2E、校准参数和统计口径。它不启动推理服务，不采集 GPU 或 NPU 硬件计数器。数据在导出时已算好，手工改表不会触发重新模拟。
 
 `profile` 是计时结果的消费者。逐算子 Roofline、阶段汇总和 PP 关键路径由 [sim/timing.py](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/sim/timing.py) 计算；[硬件后端](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/backends/hardware.py) 提供互联带宽和设备标定，[模拟层](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/sim/calibration.py) 应用算力利用率、PP 折扣和投机加速。调整时延假设时先区分 `hardware.calib_yaml` 与顶层 `calib_yaml`，见[教学卡实验](../../training/labs.md)。工作量错误要回查模型，列名、分组或排版问题才修改报表。
 
@@ -14,12 +14,35 @@ llmsim profile -c examples/analyze_cp.yaml -o out/profile/cp
 llmsim profile -c examples/analyze_deepseek_v3_ep.yaml -o out/profile/ep --expand
 ```
 
-1. 打开 `out/profile/base/profile.xlsx` 的「算子明细」表尾，确认 TTFT、TPOT、显存警告和并行卡数。若是无图模型，只会给出 `analyze` 对照与说明。
+1. 打开 `out/profile/base/profile.xlsx` 的「统计汇总」，查看 TTFT、TPOT、显存警告、并行卡数和校准口径。
 2. 在「热点分析」中按 `阶段` 分别筛选 Prefill 和 Decode，查看 `排名`、`阶段占比 %`、`累计占比 %`、`主要瓶颈`。两个阶段各自归一，不能跨阶段相加。
-3. 用 `明细行号` 回到第一张表的原始行，检查 `最慢实例`、输入 Shape、调用次数和 `PP Stage`。行号是导出时的静态编号，排序明细后不再可靠。
+3. 用 `明细行号` 回到「算子明细」的原始行，检查 `最慢实例`、输入 Shape、调用次数和 `PP Stage`。行号是导出时的静态编号，排序明细后不再可靠。
 4. 比较优化前后的绝对毫秒和阶段总时间。占比上升有可能只是其他算子变快了。
 
-## 2. 算子明细：容易混淆的列
+## 2. 用 Excel Table 聚合
+
+`算子明细`、`热点分析` 和 `统计汇总` 都按正式 Excel Table 导出，表名分别为 `OperatorDetails`、`HotspotAnalysis` 和 `ProfileSummary`。数值字段使用真正的数值单元格，不是数字字符串；工作簿设置为打开时自动重算。
+
+可以直接使用结构化引用：
+
+```excel
+=SUM(OperatorDetails[FLOPs])
+=SUM(OperatorDetails[HBM 字节])
+=SUM(OperatorDetails[通信字节])
+=SUBTOTAL(9,OperatorDetails[算子耗时 ms])
+=SUM(HotspotAnalysis[总耗时 ms])
+```
+
+如果使用普通 A1 范围，范围只应包含数据行，例如：
+
+```excel
+=SUM(AM2:AM174)   # FLOPs
+=SUM(AN2:AN174)   # HBM 字节
+```
+
+E2E、校准系数和统计口径不再混入算子明细尾部，而是放在「统计汇总」表中。这样筛选、`SUM`、`SUBTOTAL`、透视表和 Power Query 不会把说明文字当作数据区的一部分。
+
+## 3. 算子明细：容易混淆的列
 
 | 列 | 读法 |
 |---|---|
@@ -43,7 +66,7 @@ llmsim profile -c examples/analyze_deepseek_v3_ep.yaml -o out/profile/ep --expan
 
 **跨阶段核对**：Prefill（含稀疏 Attention）用 `attention_tp_size`，Decode 用 `decode_head_parallel_size`。以 TP8、DCP4 为例，Prefill 是 16 头而不是 64 头，即便尾块只有一个 token 也不会切换为 Decode。需要跨卡通信时，模型直接生成相应的 Gather 或输出归约；纯布局视图不计通信。可用[阶段图示例](../layer/graph.md)核对 `num_heads` 与形状。
 
-## 3. 时间、效率与热点
+## 4. 时间、效率与热点
 
 以一次调用为单位，F 为 FLOPs、H 为 HBM 字节、W 为链路字节，峰值 P 用 TFLOPS，带宽用 GB/s。下式结果均为毫秒：
 
@@ -60,13 +83,13 @@ llmsim profile -c examples/analyze_deepseek_v3_ep.yaml -o out/profile/ep --expan
 
 热点按阶段、算子类型、Kernel、执行路径和计费精度聚合。耗时按去重后的行累加；利用率按时间加权，明细引用选该组累计耗时最大的行。融合内核只按主路径归类。排查计算瓶颈看矩阵形状与精度，访存瓶颈看权重、KV 读取和复用，通信瓶颈看组宽、消息字节数与启动次数。
 
-## 4. 验证 PP 和端到端时间
+## 5. 验证 PP 和端到端时间
 
 - 成对的 Send/Receive 都有本地耗时。若两端各耗时 0.1 ms，两段本地各记 0.1 ms，端到端只增加 0.1 ms。跨段汇总应看 `去重耗时 ms`、`去重通信字节`。未配对的接收不会清零。
 - `串行设备 ms − PP 重叠节省 ms` 是流水线设备关键路径。表尾 TTFT 按关键路径拆分，不是将所有 Stage 本地时间相加。单段或单块通常没有重叠节省。
 - Decode 按 `max(设备步时, CPU调度步时) / 投机加速比` 估算 TPOT。表尾各项已按加速比折算，CPU 只列额外等待。不要再除本地批量。
 
-## 5. Python 回读示例
+## 6. Python 回读示例
 
 安装 `dev` 依赖并执行第一节命令后，按列名读取每阶段第一名，避免依赖固定的 Excel 列号：
 

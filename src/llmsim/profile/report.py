@@ -207,15 +207,21 @@ def hotspots(phases):
             }
 
 
+def _summary_rows(worker, phases, result):
+    """把 E2E、校准和统计口径放入独立的可筛选汇总表。"""
+    titles = ['项目', '说明', *[f'值{i}' for i in range(1, 9)]]
+    for _, values in _summary(worker, phases, result):
+        values = list(values)
+        padded = values + [None] * (len(titles) - len(values))
+        yield dict(zip(titles, padded[:len(titles)], strict=True))
+
+
 def export_profile(worker, result, path: Path, phases=None) -> list[PhaseSummary]:
     if phases is None:
         phases = build_profile(worker)
-    footer = [(False, ('说明', 'Prefill 和 Decode 各自排名，先去重 PP 收发，再合并同类型、同 Kernel、同路径和同精度的明细；本地接收耗时见算子明细。')),
-              (False, ('回查', '明细行号对应导出时第一张表的最慢实例，按累计耗时选取。效率按耗时加权，非简单平均。'))]
-    if not phases:
-        footer = [(False, ('无算子图', '该模型仅有解析式估算，无法生成热点。'))]
     write_workbook(path, [
-        ('算子明细', _details(worker, phases), _summary(worker, phases, result)),
-        ('热点分析', hotspots(phases), footer),
+        ('算子明细', _details(worker, phases), []),
+        ('热点分析', hotspots(phases), []),
+        ('统计汇总', _summary_rows(worker, phases, result), []),
     ])
     return phases

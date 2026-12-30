@@ -463,11 +463,11 @@ class TestProfile(unittest.TestCase):
             self.assertIsNone(book.testzip())
             for entry in book.namelist():
                 ET.fromstring(book.read(entry))
-            detail, hot = read_rows(book, 1), read_rows(book, 2)
+            detail, hot, summary = (read_rows(book, index) for index in (1, 2, 3))
         cols = {name: col for col, name in detail[1].items()}
         hot_cols = {name: col for col, name in hot[1].items()}
         for phase, metric in [('Prefill', 'TTFT'), ('Decode', 'TPOT')]:
-            total = next(r for r in detail.values() if r.get('A') == metric)
+            total = next(r for r in summary.values() if r.get('A') == metric)
             self.assertAlmostEqual(total['C'], sum(total[k] for k in 'DEFG'))
             entries = [r for r in hot.values() if r.get(hot_cols['阶段']) == phase]
             self.assertAlmostEqual(sum(r[hot_cols['阶段占比 %']] for r in entries), 1)
@@ -479,7 +479,7 @@ class TestProfile(unittest.TestCase):
 
     def test_no_graph_preserves_e2e_only(self):
         with ZipFile(self.export('qwen3_8')) as book:
-            rows = read_rows(book, 1)
+            rows = read_rows(book, 3)
         self.assertTrue(any(row.get('A') == '无算子图' for row in rows.values()))
         self.assertGreater(next(row['C'] for row in rows.values() if row.get('A') == 'analyze 对照'), 0)
 
@@ -487,9 +487,12 @@ class TestProfile(unittest.TestCase):
     def test_external_excel_reader(self):
         import openpyxl
         book = openpyxl.load_workbook(self.export(), data_only=True)
-        self.assertEqual(book.sheetnames, ['算子明细', '热点分析'])
+        self.assertEqual(book.sheetnames, ['算子明细', '热点分析', '统计汇总'])
         self.assertEqual(book.worksheets[0].freeze_panes, 'D2')
         self.assertIsInstance(book.worksheets[1]['I2'].value, float)
+        self.assertEqual(book.worksheets[0].tables.keys(), {'OperatorDetails'})
+        self.assertEqual(book.worksheets[1].tables.keys(), {'HotspotAnalysis'})
+        self.assertEqual(book.worksheets[2].tables.keys(), {'ProfileSummary'})
         book.close()
 
 

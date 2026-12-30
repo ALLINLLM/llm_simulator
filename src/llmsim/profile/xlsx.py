@@ -1,4 +1,4 @@
-"""轻量只写 XLSX：固定报表样式，文本均为 inlineStr，不把模型名当作公式。"""
+"""轻量 XLSX 写入器：数值使用真正的数字单元格，数据区域导出为 Excel Table。"""
 from __future__ import annotations
 
 import re
@@ -11,6 +11,7 @@ _MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 _REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 _PACKAGE = 'http://schemas.openxmlformats.org/package/2006/relationships'
 _MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
+_TABLE_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml'
 _STYLES = f'''<styleSheet xmlns="{_MAIN}">
 <numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.000000"/></numFmts>
 <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>
@@ -19,11 +20,13 @@ _STYLES = f'''<styleSheet xmlns="{_MAIN}">
 <fill><patternFill patternType="solid"><fgColor rgb="FF143447"/></patternFill></fill>
 <fill><patternFill patternType="solid"><fgColor rgb="FF08685E"/></patternFill></fill></fills>
 <borders count="1"><border/></borders>
-<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+</cellStyleXfs>
 <cellXfs count="5">
 <xf xfId="0"/><xf xfId="0" fontId="1" fillId="2" applyFont="1" applyFill="1"/>
 <xf xfId="0" fontId="1" fillId="3" applyFont="1" applyFill="1"/>
-<xf xfId="0" numFmtId="10" applyNumberFormat="1"/><xf xfId="0" numFmtId="164" applyNumberFormat="1"/>
+<xf xfId="0" numFmtId="10" applyNumberFormat="1"/>
+<xf xfId="0" numFmtId="164" applyNumberFormat="1"/>
 </cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'''
 
 
@@ -38,10 +41,11 @@ def _col(i):
 def _cell(address, value, style):
     if value is None:
         return ''
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         if not isfinite(value):
             raise ValueError(f'{address}: 非有限数值')
-        return f'<c r="{address}" s="{style}"><v>{value}</v></c>'
+        # 显式 t="n"，让不完整的 Office 兼容实现也识别为数值。
+        return f'<c r="{address}" s="{style}" t="n"><v>{value}</v></c>'
     text = escape(re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', str(value)))
     return f'<c r="{address}" s="{style}" t="inlineStr"><is><t>{text}</t></is></c>'
 
@@ -63,7 +67,12 @@ _WIDTHS = {
 }
 
 
-def _sheet(stream, rows, footer):
+def _table_name(name, index):
+    names = {'算子明细': 'OperatorDetails', '热点分析': 'HotspotAnalysis', '统计汇总': 'ProfileSummary'}
+    return names.get(name, f'ProfileTable{index}')
+
+
+def _sheet(stream, rows, footer, *, table_id=None, table_name=None):
     rows = iter(rows)
     first = next(rows, None)
     titles = list(first) if first else ['阶段', '说明']
@@ -79,7 +88,7 @@ def _sheet(stream, rows, footer):
                        for j, (val, style) in enumerate(zip(values, styles, strict=True), 1))
         write(f'<row r="{i}" ht="20" customHeight="1">{data}</row>')
 
-    write(f'<worksheet xmlns="{_MAIN}"><sheetViews><sheetView workbookViewId="0">'
+    write(f'<worksheet xmlns="{_MAIN}" xmlns:r="{_REL}"><sheetViews><sheetView workbookViewId="0">'
           '<pane xSplit="3" ySplit="1" topLeftCell="D2" activePane="bottomRight" state="frozen"/>'
           '</sheetView></sheetViews><cols>')
     for j, title in enumerate(titles, 1):
@@ -99,8 +108,12 @@ def _sheet(stream, rows, footer):
         row(i, values, [2 if heading else 4 if isinstance(v, float) else 0 for v in values])
     write('</sheetData>')
     if end > 1:
-        write(f'<autoFilter ref="A1:{_col(len(titles))}{end}"/>')
+        ref = f'A1:{_col(len(titles))}{end}'
+        write(f'<autoFilter ref="{ref}"/>')
+        if table_id is not None:
+            write('<tableParts count="1"><tablePart r:id="rId1"/></tableParts>')
     write('</worksheet>')
+    return (table_id, table_name, ref, titles) if table_id is not None and end > 1 else None
 
 
 def _rels(items):
@@ -109,17 +122,39 @@ def _rels(items):
     return f'<Relationships xmlns="{_PACKAGE}">{links}</Relationships>'
 
 
+def _table_xml(table_id, name, ref, titles):
+    columns = ''.join(f'<tableColumn id="{i}" name="{escape(str(title))}"/>'
+                      for i, title in enumerate(titles, 1))
+    return (f'<table xmlns="{_MAIN}" id="{table_id}" name="{name}" displayName="{name}" '
+            f'ref="{ref}" totalsRowShown="0">'
+            f'<autoFilter ref="{ref}"/><tableColumns count="{len(titles)}">{columns}</tableColumns>'
+            '<tableStyleInfo name="TableStyleMedium2" showFirstColumn="0" showLastColumn="0" '
+            'showRowStripes="1" showColumnStripes="0"/></table>')
+
+
 def write_workbook(path, sheets):
     with ZipFile(path, 'w', compression=ZIP_DEFLATED) as z:
         refs, overrides = [], []
         links = []
+        tables = []
         for i, (name, rows, footer) in enumerate(sheets, 1):
             target = f'worksheets/sheet{i}.xml'
-            refs.append(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>')
+            refs.append(f'<sheet name="{escape(name)}" sheetId="{i}" r:id="rId{i}"/>')
             overrides.append(f'<Override PartName="/xl/{target}" ContentType="{_MIME}.worksheet+xml"/>')
             links.append(('worksheet', target))
+            table_meta = None
+            table_id = i
+            table_name = _table_name(name, i)
             with z.open('xl/' + target, 'w') as stream:
-                _sheet(stream, rows, footer)
+                table_meta = _sheet(stream, rows, footer, table_id=table_id, table_name=table_name)
+            if table_meta:
+                _, table_name, ref, titles = table_meta
+                table_target = f'tables/table{i}.xml'
+                tables.append((i, table_name, ref, titles, table_target))
+                overrides.append(f'<Override PartName="/xl/{table_target}" ContentType="{_TABLE_MIME}"/>')
+                z.writestr(f'xl/worksheets/_rels/sheet{i}.xml.rels',
+                           _rels([('table', f'../{table_target}')]))
+                z.writestr(f'xl/{table_target}', _table_xml(i, table_name, ref, titles))
         z.writestr('[Content_Types].xml',
                    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
                    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
@@ -129,6 +164,7 @@ def write_workbook(path, sheets):
                    + ''.join(overrides) + '</Types>')
         z.writestr('_rels/.rels', _rels([('officeDocument', 'xl/workbook.xml')]))
         z.writestr('xl/workbook.xml', f'<workbook xmlns="{_MAIN}" xmlns:r="{_REL}">'
-                   '<bookViews><workbookView/></bookViews><sheets>' + ''.join(refs) + '</sheets></workbook>')
+                   '<bookViews><workbookView/></bookViews><sheets>' + ''.join(refs) +
+                   '</sheets><calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>')
         z.writestr('xl/_rels/workbook.xml.rels', _rels(links + [('styles', 'styles.xml')]))
         z.writestr('xl/styles.xml', _STYLES)
