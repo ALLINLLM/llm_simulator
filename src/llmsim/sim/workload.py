@@ -16,12 +16,9 @@ def prefill_chunks(fw, tokens, cached=0):
             size = min(width, tokens - start)
             yield size, cached + start + size, 1
         return
-    # 独立 DCP 的首块没有历史缓存时，不应平摊后续块的历史通信启动次数。
-    if fw.parallel.dcp_size > 1 and not cached and blocks > 1:
-        yield width, width, 1
-        cached += width
-        blocks -= 1
-    yield width, cached + ceil(width * (blocks + 1) / 2), blocks
+    # Prefill 不使用 DCP；Decode 的历史 KV 分片在稳态 Decode step 中处理。
+    # 非 PP 路径按各 Prefill 块的可见 KV 平均值估算，不把当前块再加一次。
+    yield width, cached + ceil(width * blocks / 2), blocks
     if tail:
         yield tail, cached + blocks * width + tail, 1
 

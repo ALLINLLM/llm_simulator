@@ -4,7 +4,12 @@ hardware:
   backend: b300
 framework:
   name: vllm
-  max_model_len: 8192  # 用实际服务长度预算 KV，而非为每个请求预留模型最大上下文
+  # 4 个 KV 头分给 TP=4 后无冗余副本，不能再切 DCP。SP 复用 TP，合计 8 卡。
   parallel: {tp_size: 4, pcp_size: 4, dcp_size: 4}  # 每副本 16 卡
+  sampling: {temperature: 0.6, reasoning_tokens: 0, beam_width: 1}
   batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
-infer: {input_tokens: 2048, output_tokens: 512}
+  chunked_prefill: {enabled: true, chunk_size_tokens: 1024, pp_overlap: true}  
+infer:
+  prefill: {num_requests: 8, input_tokens: 4096}
+  decode: {num_requests: 48, input_tokens: 4096}  # 可独立改成其他初始上下文长度
+  output_tokens: 256

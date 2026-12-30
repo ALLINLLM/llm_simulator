@@ -10,4 +10,8 @@ framework:
   parallel: {tp_size: 4, pp_size: 1, dp_size: 2, enable_sp: true, sp_min_tokens: 128}
   sampling: {temperature: 0.6, reasoning_tokens: 0, beam_width: 1}
   batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
-infer: {input_tokens: 2048, output_tokens: 512}
+  chunked_prefill: {enabled: true, chunk_size_tokens: 1024, pp_overlap: true}  
+infer:
+  prefill: {num_requests: 8, input_tokens: 4096}
+  decode: {num_requests: 48, input_tokens: 4096}  # 可独立改成其他初始上下文长度
+  output_tokens: 256

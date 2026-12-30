@@ -58,6 +58,21 @@ def test_pp_chunk_stages_and_phase_overrides(tmp_path):
     assert single.overlap_ms == 0 and dec3.e2e_ms == dec.e2e_ms
 
 
+def test_prefill_chunks_ignore_dcp_and_average_prior_chunks():
+    from llmsim.config import ChunkedPrefillConfig, FrameworkConfig
+    from llmsim.sim.workload import prefill_chunks
+
+    common = dict(chunked_prefill=ChunkedPrefillConfig(enabled=True, chunk_size_tokens=1024))
+    plain = FrameworkConfig(**common)
+    dcp = FrameworkConfig(tp_size=4, dcp_size=4, **common)
+
+    expected = [(1024, 2048, 4)]
+    assert list(prefill_chunks(plain, 4096)) == expected
+    assert list(prefill_chunks(dcp, 4096)) == expected
+    assert list(prefill_chunks(plain, 4097)) == [(1024, 2048, 4), (1, 4097, 1)]
+    assert list(prefill_chunks(plain, 4096, cached=512)) == [(1024, 2560, 4)]
+
+
 def test_phase_defaults_and_validation():
     sc = sim_config_from_dict({'infer': {'input_tokens': 77, 'decode': {'num_requests': 2}}})
     assert sc.infer.resolve(sc.framework, prefill=True) == (77, 100)
