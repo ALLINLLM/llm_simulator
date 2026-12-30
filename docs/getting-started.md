@@ -43,13 +43,18 @@ llmsim analyze \
 主要结果：
 
 | 文件 | 说明 |
-|---|---|
-| `report.txt` | 人类可读的分析报告 |
-| `report.json` | 机器可读的分析结果 |
-| `report.yaml` | YAML 格式的分析结果 |
-| `graph.json` | 有结构图模型的算子图和工作量 |
-| `graph.dot` | Graphviz 图文件 |
-| `model.json` | 模型结构、权重和硬件快照 |
+| --- | --- |
+| `prefill/`、`decode/` | 两个阶段的图、DOT、模型快照和 report 文件 |
+| 终端输出 | 两阶段汇总的人类可读分析报告 |
+
+`analyze` 按阶段输出结构图、模型快照和各自的 report 文件，不在根目录重复生成：
+
+```text
+out/analyze/prefill/{graph.json, graph.dot, model.json, report.json, report.yaml, report.txt}
+out/analyze/decode/{graph.json, graph.dot, model.json, report.json, report.yaml, report.txt}
+```
+
+根目录不生成 `report.*`、`graph.*` 或 `model.json`；完整汇总报告仍会打印到终端。
 
 ## 5. 生成 Profile
 
@@ -112,6 +117,12 @@ framework:
     tp_size: 2
     pp_size: 2
     dp_size: 1
+    # 可选：阶段块覆盖公共字段，未覆盖字段继续继承
+    prefill:
+      tp_size: 4
+    decode:
+      tp_size: 2
+      dp_size: 2
   batch:
     max_num_seqs: 64
     max_num_batched_tokens: 8192

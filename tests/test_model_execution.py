@@ -32,8 +32,12 @@ def test_all_cp_edges_and_stats_are_owned_by_model(tmp_path):
     for w in (worker(tmp_path, pcp_size=4, dcp_size=16), worker(tmp_path, dcp_size=4),
               worker(tmp_path, 'deepseek-v3', dcp_size=4, pp_size=2),
               worker(tmp_path, framework='sglang', pcp_size=2)):
-        graph = w.archprofile_obj.graph
-        before = graph_to_dict(graph)
+        phase_models = w.archprofile_obj.phase_models
+        before = {
+            phase: graph_to_dict(model.graph)
+            for phase, model in phase_models.items()
+            if model.graph is not None
+        }
         fw = w.sc.framework
         fw.chunked_prefill.chunk_size_tokens = 512
         w.sc.infer.input_tokens = 1025
@@ -44,6 +48,7 @@ def test_all_cp_edges_and_stats_are_owned_by_model(tmp_path):
             for step in schedule(w.sc.framework, w.sc.infer, w.sc.calibration):
                 if phase.phase != step.phase:
                     continue
+                graph = phase_models[step.phase].graph
                 view = execution_graph(graph, step, fw.parallel)
                 for op in view.operators:
                     if op.attrs.get('context_parallel'):
@@ -73,7 +78,11 @@ def test_all_cp_edges_and_stats_are_owned_by_model(tmp_path):
                 assert (op.flops, op.hbm, op.wire) == (cost.flops, cost.hbm, cost.wire)
             assert phase.work.flops == sum(r.flops for r in expected)
             assert phase.work.wire == sum(r.wire for r in expected if r.paired_send is None)
-        assert graph_to_dict(graph) == before
+        assert all(
+            graph_to_dict(model.graph) == before[phase]
+            for phase, model in phase_models.items()
+            if model.graph is not None
+        )
     assert found == {'pcp_index_k_gather', 'pcp_kv_gather', 'pcp_k_rope_gather', 'pcp_ffn_gather',
                      'pcp_hidden_gather', 'dcp_index_k_gather', 'dcp_index_scale_gather', 'dcp_topk_gather',
                      'dcp_cache_kv_gather', 'dcp_history_kv_gather', 'dcp_q_gather', 'dcp_lse_gather',

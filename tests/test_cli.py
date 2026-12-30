@@ -31,13 +31,16 @@ def _write_local_model(tmp_path):
     return d
 
 
-def test_analyze_writes_outputs(tmp_path):
+def test_analyze_writes_outputs(tmp_path, capsys):
     cfg = make_cfg(tmp_path, _write_local_model(tmp_path))
     out = tmp_path / "out"; out.mkdir()
     assert main(["analyze", "-c", str(cfg), "-o", str(out)]) == 0
-    assert (out / "report.txt").exists() and (out / "graph.json").exists()
-    assert (out / "graph.dot").exists() and (out / "model.json").exists()
-    assert json.loads((out / "graph.json").read_text())["tp_size"] == 1
+    assert "llmsim analysis" in capsys.readouterr().out
+    assert (out / "prefill/graph.json").exists() and (out / "decode/graph.json").exists()
+    assert (out / "prefill/graph.dot").exists() and (out / "decode/model.json").exists()
+    assert not any((out / name).exists() for name in ("report.txt", "report.json", "report.yaml",
+                                                       "graph.json", "graph.dot", "model.json"))
+    assert json.loads((out / "prefill/graph.json").read_text())["tp_size"] == 1
 
 
 def test_infershape_writes(tmp_path):
@@ -64,7 +67,7 @@ def test_gen_deploy_shell(tmp_path):
     assert (tmp_path / "deploy.sh").exists()
 
 
-def test_cli_hardware_overrides_and_snapshot(tmp_path):
+def test_cli_hardware_overrides_and_snapshot(tmp_path, capsys):
     cfg = tmp_path / 'scenario.yaml'
     hw = {'backend': 'lab', 'gpu_yaml': 'unused.yaml', 'cpu': {'sched_cost_us_per_step': 99}}
     dump_yaml(dict(CFG, model=str(_write_local_model(tmp_path)), hardware=hw), cfg)
@@ -75,10 +78,9 @@ def test_cli_hardware_overrides_and_snapshot(tmp_path):
     out = tmp_path / 'out'
     assert main(['analyze', '-c', str(cfg), '-o', str(out), '--gpu-yaml', str(gpu),
                  '--cpu-yaml', str(cpu)]) == 0
-    report = json.loads((out / 'report.json').read_text())
-    snapshot = json.loads((out / 'model.json').read_text())['hardware']
-    assert report['gpu']['name'] == 'Lab Card'
-    assert snapshot == report['compute']['hardware']
+    text = capsys.readouterr().out
+    snapshot = json.loads((out / 'prefill/model.json').read_text())['hardware']
+    assert 'gpu backend: Lab Card' in text
     assert snapshot['backend'] == 'lab' and snapshot['gpu_yaml'] == str(gpu)
     assert snapshot['cpu']['sched_cost_us_per_step'] == 23
     assert snapshot['cpu']['us_per_token_cpu'] == 1

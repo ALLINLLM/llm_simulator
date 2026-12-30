@@ -80,9 +80,9 @@ class CostModel:
         if not all(isfinite(v) and v >= 0 for v in (self.coef, self.gather)):
             raise ValueError('profile 校准系数必须为非负有限值')
 
-    def operators(self, graph, step):
-        """只给不可变的模型工作量计时，不创建算子、不修改张量和统计。"""
-        for work in execution_stats(graph, step, self.fw):
+    def operators(self, phase_model, step):
+        """只给不可变的模型工作量计时，不创建阶段模型。"""
+        for work in execution_stats(phase_model, step, self.fw):
             note, peak, dtype = work.note, None, ''
             if work.path == MATRIX:
                 dtype, note = _compute_dtype(work.dtype, self.gpu)
@@ -174,9 +174,15 @@ def _stage_times(rows, pp):
     return [StageTime(*t) for t in times]
 
 
-def estimate_phases(sc, gpu, graph) -> list[PhaseSummary]:
-    """生成首批完整 prefill、稳态单步 decode。无图的解析模型不伪造算子。"""
-    if graph is None:
+def estimate_phases(sc, gpu, arch) -> list[PhaseSummary]:
+    """使用 Worker 已构建的阶段模型生成 Prefill/Decode 计时结果。"""
+    phase_models = getattr(arch, 'phase_models', None)
+    if phase_models is None:
+        graph = arch
+        if graph is None:
+            return []
+        phase_models = {PREFILL: graph, DECODE: graph}
+    elif not any(phase_model.graph is not None for phase_model in phase_models.values()):
         return []
     model = CostModel(sc, gpu)
     calib = sc.calibration
@@ -186,8 +192,9 @@ def estimate_phases(sc, gpu, graph) -> list[PhaseSummary]:
     for phase in (PREFILL, DECODE):
         rows, chunks = [], []
         current = tuple(s for s in steps if s.phase == phase)
+        phase_model = phase_models[phase]
         for step in current:
-            block = list(model.operators(graph, step))
+            block = list(model.operators(phase_model, step))
             rows.extend(block)
             if (phase == PREFILL and fw.pp_size > 1 and fw.chunked_prefill.enabled
                     and fw.chunked_prefill.pp_overlap):

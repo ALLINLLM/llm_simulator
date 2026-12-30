@@ -25,6 +25,29 @@ TP、EP、PP 和上下文通信共用 `hardware.interconnect_bw_gbps` 或设备�
 | `pcp_size` | Prefill 上下文并行：切查询 token，收集必要数据 | vLLM 下增加单段卡数；SGLang 下复用 TP；不单独缩小持久 KV |
 | `dcp_size` | Decode 上下文并行：持久 KV 及注意力历史扫描分片 | 复用已有 rank，可能需要收集 Q、LSE 和合并输出；不能将 FFN 整体除以 DCP |
 
+### Prefill 与 Decode 使用不同并行配置
+
+`framework.parallel` 中可以声明公共并行字段，并用 `prefill`、`decode` 子块覆盖任意字段。未覆盖的字段继承公共值：
+
+```yaml
+framework:
+  parallel:
+    tp_size: 4
+    pp_size: 1
+    dp_size: 1
+    prefill:
+      tp_size: 8
+      pcp_size: 2
+    decode:
+      tp_size: 2
+      dp_size: 4
+      dcp_size: 2
+```
+
+Worker 会在模型构建阶段分别物化两套阶段模型；Prefill 和 Decode 的权重分片、Attention 头布局、PP/CP/SP 通信和执行 shape 均按各自的配置生成。`framework.parallel` 在 Python 中仍表示 Prefill 配置；阶段相关代码应使用 `parallel_for(prefill=True/False)`，不要在 Profile 或报表中手动修改并行度。
+
+阶段并行变化的成本口径如下：Prefill 使用 Prefill 的批量、PP 和通信布局；Decode 使用 Decode 的批量、DCP、KV 分片和 Decode 权重读取；持久 KV Cache 按 Decode 布局预留；显存权重按两个阶段中更重的本地副本预算。不同阶段的 `total_cards` 和部署卡数会分别保留在报告中。
+
 #### DP 与 EP 共享专家池
 
 [共享池示例](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_shared_ep.yaml) 使用 `tp_size: 2, dp_size: 4, ep_size: 8`，PP=PCP=1，共 8 卡。改成 `ep_size: 2` 时仍是 8 卡，但每个 DP 副本各有一个两卡专家池。两种模式都不会在专家 GEMM 内再乘 DP 或除 EP。这里只模拟整个 DP 组共享，不支持部分副本组池，也不代表目标框架版本能直接按该拓扑启动。

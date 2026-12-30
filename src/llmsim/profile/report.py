@@ -12,16 +12,17 @@ from .xlsx import write_workbook
 
 
 def build_profile(worker) -> list[PhaseSummary]:
-    return estimate_phases(worker.sc, worker.gpu, worker.archprofile_obj.graph)
+    worker._refresh_runtime_models()
+    return estimate_phases(worker.sc, worker.gpu, worker.archprofile_obj)
 
 
 def _details(worker, phases):
     """每个算子生成一行，字典的插入顺序即工作表列顺序。"""
     sc, fw = worker.sc, worker.sc.framework
     b = fw.batch
-    capacity = b.max_num_seqs * fw.dp_size
-    par = fw.parallel
     for p in phases:
+        par = fw.parallel_for(prefill=p.phase == PREFILL)
+        capacity = b.max_num_seqs * par.dp_size
         length, requests = sc.infer.resolve(fw, prefill=p.phase == PREFILL)
         common = {
             '模型': worker.meta.architecture,
@@ -115,8 +116,14 @@ def _summary(worker, phases, result):
     if not phases:
         yield False, ('无算子图', '解析式模型仅提供 analyze 基准，无法拆分或排名。')
     yield False, ('analyze 对照', 'TTFT (ms)', result.compute.ttft_s * 1000, 'TPOT (ms)', result.compute.tpot_ms)
-    yield False, ('模型', worker.cfg['model'], worker.gpu.name, '并行总卡数（含 DP）', fw.parallel.total_cards * fw.dp_size)
-    if phases and fw.pp_size > 1:
+    phase_cards = {
+        p.phase: fw.parallel_for(prefill=p.phase == PREFILL).total_cards
+        * fw.parallel_for(prefill=p.phase == PREFILL).dp_size
+        for p in phases
+    }
+    yield False, ('模型', worker.cfg['model'], worker.gpu.name,
+                  '阶段并行总卡数（含 DP）', phase_cards)
+    if phases and any(fw.parallel_for(prefill=p.phase == PREFILL).pp_size > 1 for p in phases):
         yield True, ('PP 本地统计', 'PP Stage（从 0 编号）', '本地总耗时 ms', '通信合计 ms',
                      '其中 send ms', '其中 receive ms')
         for p in phases:

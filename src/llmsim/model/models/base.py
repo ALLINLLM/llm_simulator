@@ -16,16 +16,18 @@ from ..metadata.attributes import ModelMeta
 from ..structure.spec import ModelSpec
 from ..structure.parallel import validate_parallel
 from ..structure.ir import Graph
+from ..execution import DECODE, PREFILL, PhaseModel
 from ..layers.moe import MixtureOfExpertsLayer
 from ..operators.expert_load import ExpertLoad
 
 
 class ArchProfile(ABC):
-    """架构 profile 基类：一个 family = 一套 spec 装配 + KV/权重/FLOPs 公式。
+    """架构 profile 基类：一个 family = 一套 spec 装配 + 阶段模型 + KV/权重/FLOPs 公式。
 
     子类职责：generic_model_spec 把 meta 超参装配成 ModelSpec（计算图 IR 的
-    模型侧来源），kv_bytes_per_token 实现该架构的 KV cache 公式（普通 MHA/GQA
-    与 DeepSeek MLA 系差异极大，故为抽象方法）。
+    模型侧来源），由其在构造阶段物化 Prefill/Decode PhaseModel；
+    kv_bytes_per_token 实现该架构的 KV cache 公式（普通 MHA/GQA 与 DeepSeek
+    MLA 系差异极大，故为抽象方法）。
     """
 
     family: str = "generic"
@@ -35,16 +37,42 @@ class ArchProfile(ABC):
     def __init__(self, meta:ModelMeta, framework_conf: "FrameworkConfig", expand: bool = False):
         self.meta = meta
         self.framework_conf = framework_conf
-        self.validate_parallel(meta, framework_conf.parallel)
-        self.spec = self.generic_model_spec(meta, self.framework_conf, expand)
-        self.spec.parallel = framework_conf.parallel
-        self.graph = Graph(meta=meta, spec=self.spec,
-                            tp_size=framework_conf.tp_size, expanded=expand, num_layers=meta.num_hidden_layers)
-        # R29：PP 阶段边界 send/receive（按 decode_layers 均分 stage）
-        if framework_conf.pp_size > 1 and self.spec is not None:
-            from ..layers.parallel.pipeline import partition_stages
-            partition_stages(self.spec, framework_conf.pp_size, expand)
-            self.graph.relink_activations()  # PP 改名及新增边要在 SP 匹配和导出前落位
+        self.phase_models = self._build_phase_models(meta, framework_conf, expand)
+        # graph/spec 保留为模型层的 Prefill 视图，生产消费者使用 phase_models。
+        prefill_model = self.phase_models[PREFILL]
+        self.spec = prefill_model.graph.spec if prefill_model.graph is not None else None
+        self.graph = prefill_model.graph
+
+    def _build_phase_models(self, meta, framework_conf, expand):
+        """在 ArchProfile 构造阶段按各自并行配置物化两个阶段模型。"""
+        models = {}
+        for phase in (PREFILL, DECODE):
+            phase_framework = framework_conf.phase_config(prefill=phase == PREFILL)
+            phase_parallel = phase_framework.parallel
+            self.validate_parallel(meta, phase_parallel)
+            raw_spec = self.generic_model_spec(meta, phase_framework, expand)
+            # builder 先按阶段并行切权重，再物化 Attention/CP 的阶段拓扑。
+            spec = raw_spec.for_phase(
+                phase=phase,
+                parallel=phase_parallel,
+            ) if raw_spec is not None else None
+            # PP 边界和权重分片必须使用当前阶段的 TP/PP/EP。
+            if phase_parallel.pp_size > 1 and spec is not None:
+                from ..layers.parallel.pipeline import partition_stages
+                partition_stages(spec, phase_parallel.pp_size, expand)
+            graph = Graph(
+                meta=meta,
+                spec=spec,
+                tp_size=phase_parallel.tp_size,
+                expanded=expand,
+                num_layers=meta.num_hidden_layers,
+                phase=phase,
+            ) if spec is not None else None
+            models[phase] = PhaseModel(phase, graph)
+        return models
+
+    def phase_model(self, phase: str) -> PhaseModel:
+        return self.phase_models[phase]
 
     @property
     def weight_stats(self) -> "WeightStats | None":
@@ -57,26 +85,39 @@ class ArchProfile(ABC):
         return {}
     
     def prepare(self, step):
-        """用首个真实批次构建导出图；解析模型不虚构算子。"""
-        from ..execution import infer_step
-        return infer_step(self.graph, step) if self.graph is not None else []
+        """在对应阶段模型上用首个真实批次完成形状推导。"""
+        return self.phase_model(step.phase).prepare(step)
 
     def request_kv_bytes(self, quant, tokens):
         """PD 迁移的是整条请求的 KV，而非某一个 TP 或 PP 分片。"""
         return self.kv_bytes_per_token(self.meta, quant, 1, pp=1) * tokens
 
+    def _phase_graph_for_parallel(self, par):
+        for phase_model in self.phase_models.values():
+            graph = phase_model.graph
+            if graph is not None and graph.spec.parallel == par:
+                return graph
+        return self.graph
+
     def local_weight_bytes(self, quant, par):
-        """图权重已在建图时切分，返回未按 PP 平摊的本地字节数。"""
-        self.graph.validate_weight_layout(par)
-        return self.weight_stats.bytes_with_quant(quant, local=True)
+        """按对应阶段已切分的权重返回单阶段本地字节数。"""
+        graph = self._phase_graph_for_parallel(par)
+        if graph is None:
+            raise ValueError('图模型缺少阶段图')
+        graph.validate_weight_layout(par)
+        stats = graph.spec.weight_stats
+        return stats.bytes_with_quant(quant, local=True)
 
     def active_weight_bytes(self, quant, par, pool_tokens: int) -> float:
-        """模型级 Decode 读量：从本地常驻量扣除未命中的 W13/W2，保留稠密权重。"""
+        """模型级 Decode 读量：从对应阶段本地常驻量扣除未命中的专家权重。"""
         total = self.local_weight_bytes(quant, par)
         if not self.meta.is_moe:
             return total
-        components = {c.name: c for c in self.weight_stats.components}
-        for layer, weights, repeats in self.spec._iter_weights():
+        graph = self._phase_graph_for_parallel(par)
+        stats = graph.spec.weight_stats
+        spec = graph.spec
+        components = {c.name: c for c in stats.components}
+        for layer, weights, repeats in spec._iter_weights():
             if not isinstance(layer, MixtureOfExpertsLayer):
                 continue
             load = ExpertLoad.uniform(layer.num_experts, layer.num_experts_per_tok,
@@ -122,6 +163,10 @@ class BaseArchProfile(ArchProfile):
         self.validate_parallel(meta, framework_conf.parallel)
         self.spec = None
         self.graph = None
+        self.phase_models = {
+            PREFILL: PhaseModel(PREFILL, None),
+            DECODE: PhaseModel(DECODE, None),
+        }
         self._weight_stats = self._analytic_weight_stats()
 
     @property

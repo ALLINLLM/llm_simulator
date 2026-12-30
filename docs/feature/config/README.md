@@ -31,13 +31,33 @@ infer:
   decode: {num_requests: 48, input_tokens: 2048}
 ```
 
+### Prefill / Decode 独立并行
+
+当两个阶段需要不同的 TP、PP、DP、EP、PCP、DCP 或 SP 配置时，在公共 `parallel` 下分别写阶段覆盖：
+
+```yaml
+framework:
+  parallel:
+    tp_size: 4
+    pp_size: 1
+    prefill:
+      tp_size: 8
+      pcp_size: 2
+    decode:
+      tp_size: 2
+      dp_size: 4
+      dcp_size: 2
+```
+
+Worker 会在构建阶段分别切分权重并物化两套模型。阶段覆盖只替换显式字段，其余字段继承公共配置；`FrameworkConfig.parallel` 默认表示 Prefill，代码中按阶段读取时使用 `parallel_for(prefill=True/False)`。
+
 ### 字段优先级与单位
 
 | 字段 | 缺省或约束 | 用法 |
 |---|---|---|
 | `model` / `hardware.backend` | 模型必填；后端默认 `h200` | 本地路径相对运行目录；硬件键见 [平台目录](../backend/README.md)。 |
 | `framework.name` / `quant` | `vllm` 或 `sglang`；未指定精度时 worker 采用模型量化方法 | `quant` 是估算假设，不会转换模型。 |
-| `framework.parallel` | 各组默认 1，SP 默认关闭 | 只在此块写并行字段。`framework.tp_size` 等外层写法直接报错。 |
+| `framework.parallel` | 各组默认 1，SP 默认关闭 | 只在此块写并行字段。可在其中增加 `prefill` / `decode` 子块覆盖阶段配置；未覆盖字段继承公共值。`framework.tp_size` 等外层写法直接报错。 |
 | `framework.batch` | `num_requests=100`、`max_num_seqs=64`、`max_num_batched_tokens=8192` | 请求数为全局并发；后两项分别限制每副本序列数和一批的 token 预算。 |
 | `infer` | `input_tokens=512`、`output_tokens=256` | 两阶段的 `num_requests`、`input_tokens` 可独立覆盖。输出长度看 `infer.output_tokens`，不要用 `sampling.max_new_tokens` 替代。 |
 | `framework.max_model_len` | `analyze` 省略时用模型位置上限 | 搜索未指定时按场景需求设置。预留输入、系统提示和生成长度所需空间。 |

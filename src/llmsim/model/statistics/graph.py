@@ -21,8 +21,12 @@ def operator_stats(g, *, repeats=None, quant_override=None):
                       quant_override=quant_override)
 
 
-def execution_stats(graph, step, fw):
-    view = execution_graph(graph, step, fw.parallel)
+def execution_stats(model, step, fw):
+    """统计固定阶段模型的一次执行；兼容直接传入 Graph 的模型层调用。"""
+    if hasattr(model, 'bind_step'):
+        view = model.bind_step(step, fw.parallel_for(prefill=step.prefill))
+    else:
+        view = execution_graph(model, step, fw.parallel_for(prefill=step.prefill))
     return operator_stats(view, quant_override=fw.quant if fw.quant_explicit else None)
 
 

@@ -34,25 +34,30 @@ def model_capacity(archprofile_obj, fw, calib):
     meta = archprofile_obj.meta
     dt = fw.quant
     dt_bytes = DTYPE_BYTES[dt]
-    par = fw.parallel
-    pp = max(par.pp_size, 1)
-    dp = max(par.dp_size, 1)
-    archprofile_obj.validate_parallel(meta, par)
-    ep = max(par.ep_size, 1)
+    prefill_par = fw.parallel_for(prefill=True)
+    decode_par = fw.parallel_for(prefill=False)
+    archprofile_obj.validate_parallel(meta, prefill_par)
+    archprofile_obj.validate_parallel(meta, decode_par)
+    prefill_pp = max(prefill_par.pp_size, 1)
+    decode_pp = max(decode_par.pp_size, 1)
 
     ws = archprofile_obj.weight_stats
     if ws is None:
         raise ValueError("weight_stats missing: Graph.__post_init__ must generate "
                          "weight stats (or BaseArchProfile must carry analytic stats)")
-    # 图模型和解析模型各自计算 TP/EP 本地驻留量，容量只再按 PP 平摊。
-    weights_gb = archprofile_obj.local_weight_bytes(dt, par) / pp / 1e9
+    # Prefill/Decode 可有不同 TP/EP/PP；常驻权重按两个阶段的最重本地副本预算。
+    weights_gb = max(
+        archprofile_obj.local_weight_bytes(dt, prefill_par) / prefill_pp,
+        archprofile_obj.local_weight_bytes(dt, decode_par) / decode_pp,
+    ) / 1e9
 
     max_model_len = fw.max_model_len or meta.max_position_embeddings
     beam = max(int(fw.sampling.beam_width), 1)
-    # 最坏情形：每条序列都长到 max_model_len，beam search 每请求多存 beam-1 条
-    # PCP 不直接切 KV 容量；DCP 按序列分片，最满 rank 按向上取整计。
-    kv_bytes = archprofile_obj.kv_bytes_per_token(meta, dt, par.attention_tp_size, pp=pp)
-    kv_gb = kv_bytes * par.kv_rows(max_model_len) * fw.batch.max_num_seqs * beam / 1e9
+    # 持久 KV 由 Decode 布局承载；PCP 不直接切 KV，DCP 按序列分片。
+    kv_bytes = archprofile_obj.kv_bytes_per_token(
+        meta, dt, decode_par.attention_tp_size, pp=decode_pp,
+    )
+    kv_gb = kv_bytes * decode_par.kv_rows(max_model_len) * fw.batch.max_num_seqs * beam / 1e9
 
     frag_kv = float(calib.get("fragmentation", {}).get("kv_frag_ratio", 0.05))
     peak_tokens = fw.batch.max_num_batched_tokens
@@ -60,13 +65,15 @@ def model_capacity(archprofile_obj, fw, calib):
         peak_tokens = min(peak_tokens, fw.chunked_prefill.chunk_size_tokens)
     act_overhead = float(calib.get("fragmentation", {}).get("act_overhead_ratio", 0.15))
     # 在容量预算的那一轮上实际建图。没有匹配到 SP 子图时，不按配置组宽打折。
-    step = ExecutionContext.create(par, prefill=True, batch=1, width=peak_tokens)
+    step = ExecutionContext.create(prefill_par, prefill=True, batch=1, width=peak_tokens)
     peak_tokens = step.seq
-    graph = archprofile_obj.graph
-    view = execution_graph(graph, step, par) if graph is not None else None
+    phase_model = getattr(archprofile_obj, 'phase_models', {}).get('Prefill')
+    graph = phase_model.graph if phase_model is not None else archprofile_obj.graph
+    view = (phase_model.bind_step(step, prefill_par) if phase_model is not None
+            else execution_graph(graph, step, prefill_par)) if graph is not None else None
     traffic_gb = ModelWork.aggregate(operator_stats(view)).hbm / 1e9 if view is not None else 0.0
     share = float(calib.get('fragmentation', {}).get('sp_activation_fraction', 0.5))
-    act_bytes, sp = activation_peak_bytes(meta, step, view, dtype_bytes=dt_bytes, pp=pp,
+    act_bytes, sp = activation_peak_bytes(meta, step, view, dtype_bytes=dt_bytes, pp=prefill_pp,
                                           overhead=act_overhead, sp_fraction=share)
     act_gb = act_bytes / 1e9
 
@@ -76,10 +83,16 @@ def model_capacity(archprofile_obj, fw, calib):
     return ModelCapacity(weights_gb, kv_gb, act_gb, overhead_gb, traffic_gb, total_gb,
         per_card_detail={"kv_bytes_per_token": kv_bytes,
                          "max_model_len": max_model_len, "peak_tokens": peak_tokens,
-                         "dtype_bytes": float(dt_bytes), "pp_size": pp,
-                         "dp_size": dp, "ep_size": ep, "ep_dp_size": par.ep_dp_size, "sp_size": sp,
-                         "pcp_size": par.pcp_size, "dcp_size": par.dcp_size,
-                         "kv_tokens_per_seq": par.kv_rows(max_model_len),
-                         "beam_width": beam, "world_size": par.world_size,
-                         "total_cards": par.total_cards},
+                         "dtype_bytes": float(dt_bytes), "pp_size": prefill_pp,
+                         "dp_size": decode_par.dp_size, "ep_size": decode_par.ep_size,
+                         "ep_dp_size": decode_par.ep_dp_size, "sp_size": sp,
+                         "pcp_size": prefill_par.pcp_size, "dcp_size": decode_par.dcp_size,
+                         "kv_tokens_per_seq": decode_par.kv_rows(max_model_len),
+                         "world_size": decode_par.world_size,
+                         "total_cards": max(prefill_par.total_cards, decode_par.total_cards),
+                         "deployment_cards": max(prefill_par.total_cards * prefill_par.dp_size,
+                                                  decode_par.total_cards * decode_par.dp_size),
+                         "prefill_parallel": vars(prefill_par),
+                         "decode_parallel": vars(decode_par),
+                         "beam_width": beam},
     )

@@ -120,8 +120,14 @@ def _infer_pass(g, batch, seq):
 
 
 def execution_graph(graph, step, parallel=None):
-    """为一次执行创建独立阶段图，禁止把形状推导错误当作有效成本。"""
-    g = graph.for_phase(prefill=step.prefill, parallel=parallel)
+    """为固定阶段模型创建一次执行视图。
+
+    Worker/PhaseModel 路径要求 graph 与 step 阶段一致；直接使用旧式单图
+    API 时，首次跨阶段调用会在模型层物化目标阶段，避免统计工具失效。
+    """
+    if graph.prefill != step.prefill:
+        graph = graph.for_phase(prefill=step.prefill, parallel=parallel)
+    g = graph.for_step(step, parallel=parallel)
     for issue in infer_step(g, step):
         if issue.level == 'error':
             raise ValueError(f'{step.phase} {issue.op}: {issue.message}')
@@ -144,6 +150,10 @@ def graph_for_stats(g, batch, seq, kv_len):
             batch = previous.batch
         step = ExecutionContext.create(g.spec.parallel, prefill=False, batch=batch, width=1, kv=kv_len,
                                        pool_batch=previous.pool_batch if previous and not g.prefill else None)
+        # 低层 graph_for_stats 仍接受单张 Prefill Graph 的历史调用；正式
+        # Worker/Sim 路径传入固定阶段模型，不会在导出阶段选择阶段。
+        if g.prefill:
+            g = g.for_phase(prefill=False, parallel=g.spec.parallel)
         return execution_graph(g, step)
     if not _graph_is_shaped(g):
         infer_shapes(g, batch=batch, seq=seq if g.prefill else 1)

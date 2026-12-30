@@ -1,12 +1,12 @@
 """仿真配置体系。
 
 ParallelConfig 承载并行切分语义（world/total_cards 派生与校验），FrameworkConfig
-聚合框架开关与并行扁平字段，SimConfig 是一次仿真的顶层配置；下半部分为
-yaml 配置 dict → dataclass 的装载函数。
+聚合框架开关、公共并行字段和 Prefill/Decode 阶段覆盖，SimConfig 是一次仿真的顶层配置；
+下半部分为 yaml 配置 dict → dataclass 的装载函数。
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from ..model import structure
 
 from .. import backends
@@ -67,10 +67,10 @@ class PrefixCachingConfig:
 
 @dataclass
 class FrameworkConfig:
-    """框架层配置：framework 名称、批处理/优化开关、并行维度与量化方式。
+    """框架层配置：framework 名称、批处理/优化开关、阶段并行维度与量化方式。
 
-    tp/pp/dp/pcp/dcp/ep 为 ParallelConfig 的扁平字段，经 .parallel 聚合触发校验；
-    quant_explicit 标记配置中是否显式指定 quant（未显式时采用 checkpoint 量化方式）。
+    tp/pp/dp/pcp/dcp/ep 为公共 ParallelConfig 的扁平字段，`phase_parallel` 可为
+    Prefill/Decode 覆盖字段；quant_explicit 标记配置中是否显式指定 quant。
     """
     framework: str = "vllm"
     batch: BatchConfig = field(default_factory=BatchConfig)
@@ -89,21 +89,57 @@ class FrameworkConfig:
     sp_min_tokens: int = 1
     pcp_size: int = 1
     dcp_size: int = 1
+    # 可选的阶段覆盖。未声明的字段继承 framework.parallel 的公共值。
+    phase_parallel: dict[str, dict] = field(default_factory=dict, repr=False)
+
+    def parallel_for(self, *, prefill: bool) -> structure.ParallelConfig:
+        """返回指定阶段的并行配置；阶段覆盖只替换显式字段。"""
+        values = {
+            'tp_size': self.tp_size,
+            'pp_size': self.pp_size,
+            'dp_size': self.dp_size,
+            'ep_size': self.ep_size,
+            'enable_sp': self.enable_sp,
+            'sp_min_tokens': self.sp_min_tokens,
+            'pcp_size': self.pcp_size,
+            'dcp_size': self.dcp_size,
+        }
+        phase = 'prefill' if prefill else 'decode'
+        values.update(self.phase_parallel.get(phase, {}))
+        return structure.ParallelConfig(framework=self.framework, **values)
 
     @property
     def parallel(self) -> structure.ParallelConfig:
-        return structure.ParallelConfig(tp_size=self.tp_size, pp_size=self.pp_size,
-                              dp_size=self.dp_size, ep_size=self.ep_size,
-                              framework=self.framework, enable_sp=self.enable_sp,
-                              sp_min_tokens=self.sp_min_tokens, pcp_size=self.pcp_size,
-                              dcp_size=self.dcp_size)
+        """默认返回 Prefill 配置；阶段代码应使用 parallel_for。"""
+        return self.parallel_for(prefill=True)
+
+    def phase_config(self, *, prefill: bool) -> "FrameworkConfig":
+        """返回只含一个阶段并行配置的 FrameworkConfig。
+
+        模型 builder 需要把阶段 TP/EP 传入层构造器，以便每个阶段独立切分权重；
+        其余框架、批处理和量化设置保持共享。
+        """
+        par = self.parallel_for(prefill=prefill)
+        return replace(
+            self,
+            tp_size=par.tp_size,
+            pp_size=par.pp_size,
+            dp_size=par.dp_size,
+            ep_size=par.ep_size,
+            enable_sp=par.enable_sp,
+            sp_min_tokens=par.sp_min_tokens,
+            pcp_size=par.pcp_size,
+            dcp_size=par.dcp_size,
+            phase_parallel={},
+        )
 
     def __post_init__(self):
         if self.framework not in VALID_FRAMEWORKS:
             raise ValueError(f"framework must be one of {VALID_FRAMEWORKS}, got {self.framework}")
         if self.quant not in VALID_QUANTS:
             raise ValueError(f"quant must be one of {VALID_QUANTS}, got {self.quant}")
-        self.parallel  # trigger validation on derived object
+        self.parallel  # trigger Prefill validation
+        self.parallel_for(prefill=False)  # trigger Decode validation
 
 
 @dataclass(frozen=True)
@@ -194,17 +230,35 @@ def _sampling_from_dict(d) -> SamplingConfig:
     )
 
 
-def _parallel_from_dict(cfg: dict) -> dict:
+def _parallel_values(cfg: dict, label: str) -> dict:
     sizes = {'tp_size', 'pp_size', 'dp_size', 'ep_size', 'pcp_size', 'dcp_size', 'sp_min_tokens'}
     if not isinstance(cfg, dict):
-        raise ValueError('framework.parallel 必须是映射')
+        raise ValueError(f'{label} 必须是映射')
     unknown = cfg.keys() - sizes - {'enable_sp'}
     if unknown:
-        raise ValueError(f'未知 framework.parallel 字段: {sorted(unknown)}')
+        raise ValueError(f'未知 {label} 字段: {sorted(unknown)}')
     enabled = cfg.get('enable_sp', False)
     if not isinstance(enabled, bool):
         raise ValueError('enable_sp must be true or false')
     return dict({key: int(cfg[key]) for key in sizes if key in cfg}, enable_sp=enabled)
+
+
+def _parallel_from_dict(cfg: dict) -> tuple[dict, dict[str, dict]]:
+    """解析公共并行字段及可选的 Prefill/Decode 阶段覆盖。"""
+    if not isinstance(cfg, dict):
+        raise ValueError('framework.parallel 必须是映射')
+    phases = {'prefill', 'decode'}
+    common_cfg = {key: value for key, value in cfg.items() if key not in phases}
+    common = _parallel_values(common_cfg, 'framework.parallel')
+    phase_parallel = {}
+    for phase in phases:
+        if phase not in cfg:
+            continue
+        values = _parallel_values(cfg[phase], f'framework.parallel.{phase}')
+        if 'enable_sp' not in cfg[phase]:
+            values.pop('enable_sp', None)
+        phase_parallel[phase] = values
+    return common, phase_parallel
 
 
 def framework_from_dict(d: dict) -> FrameworkConfig:
@@ -214,11 +268,13 @@ def framework_from_dict(d: dict) -> FrameworkConfig:
                           'prefix_caching', 'quant', 'max_model_len'}
     if unknown:
         raise ValueError(f'未知 framework 字段: {sorted(unknown)}；并行设置应写入 framework.parallel')
+    parallel, phase_parallel = _parallel_from_dict(d.get('parallel', {}))
     return FrameworkConfig(
         framework=str(d.get("name", "vllm")),
         batch=_batch_from_dict(d.get("batch")),
         chunked_prefill=_chunk_from_dict(d.get("chunked_prefill")),
-        **_parallel_from_dict(d.get('parallel', {})),
+        phase_parallel=phase_parallel,
+        **parallel,
         sampling=_sampling_from_dict(d.get("sampling")),
         spec_decode=_spec_from_dict(d.get("spec_decode")),
         prefix_caching=_prefix_from_dict(d.get("prefix_caching")),

@@ -31,17 +31,20 @@ def report_text(result: AnalysisResult) -> str:
     lines.append(f"gpu backend: {result.gpu.name} "
                  f"({result.gpu.tflops_bf16:.0f} TFLOPS bf16, {result.gpu.mem_bw_gbps:.0f} GB/s, "
                  f"{result.gpu.vram_per_card_gb:.0f} GB/card)")
-    lines.append(f"framework: {result.fw.framework} | tp={result.fw.tp_size} pp={result.fw.pp_size} "
+    prefill_par = result.fw.parallel_for(prefill=True)
+    decode_par = result.fw.parallel_for(prefill=False)
+    lines.append(f"framework: {result.fw.framework} | prefill_tp={prefill_par.tp_size} "
+                 f"decode_tp={decode_par.tp_size} "
                  f"| chunked_prefill={result.fw.chunked_prefill.enabled} "
                  f"(chunk={result.fw.chunked_prefill.chunk_size_tokens})")
     lines.append("[parallel]")
-    par = result.fw.parallel
-    lines.append(f"  tp={par.tp_size} pp={par.pp_size} dp={par.dp_size} "
-                 f"pcp={par.pcp_size} dcp={par.dcp_size} ep={par.ep_size} sp={par.sp_size}")
-    if par.ep_enabled:
-        lines.append(f"  DP replicas per expert pool: {par.ep_dp_size}")
-    lines.append(f"  world={par.world_size} total_cards={par.total_cards} per replica "
-                 f"| deployment_cards={par.total_cards * par.dp_size}")
+    for phase_name, par in (("Prefill", prefill_par), ("Decode", decode_par)):
+        lines.append(f"  {phase_name:<7} tp={par.tp_size} pp={par.pp_size} dp={par.dp_size} "
+                     f"pcp={par.pcp_size} dcp={par.dcp_size} ep={par.ep_size} sp={par.sp_size}")
+        if par.ep_enabled:
+            lines.append(f"  {phase_name:<7} DP replicas per expert pool: {par.ep_dp_size}")
+        lines.append(f"  {phase_name:<7} world={par.world_size} total_cards={par.total_cards} per replica "
+                     f"| deployment_cards={par.total_cards * par.dp_size}")
     lines.append("-" * 60)
     lines.append("[memory]")
     m = result.memory

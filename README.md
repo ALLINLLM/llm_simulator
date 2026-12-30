@@ -27,7 +27,7 @@ llmsim search -c examples/search.yaml -o out/quick/search
 
 用同一份 [search.yaml](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/search.yaml) 回答三个问题：
 
-1. **当前配置能放下吗？** 看 `analysis/report.json` 的 `memory.fits_single`、`total_gb` 和 `vram_per_card_gb`。`analyze` 超容时可带警告继续输出，不等于可部署。
+1. **当前配置能放下吗？** 查看 `analyze` 终端输出中的 `fits single card`、容量和告警；`analyze` 超容时可带警告继续输出，不等于可部署。需要结构化 JSON 或 Excel 明细时使用 `profile`。
 2. **时间花在哪里？** 打开 `profile/profile.xlsx`，从「热点分析」的 `明细行号` 回查「算子明细」，在表尾查看 TTFT/TPOT 拆分和 PP 重叠节省时间。
 3. **给定约束应该用多少张卡？** 看 `search/search.json` 的 `recommendations.overall.min_ranks` 和 `max_tps`，再比较 `colocated` 与 `disaggregated`。搜索不会执行部署。
 
@@ -54,7 +54,7 @@ llmsim search -c examples/search.yaml -o out/quick/search
 | 命令 | 主要输出 | 注意事项 |
 |---|---|---|
 | `llmsim list-backends` | 终端规格表 | 查看可填入 `hardware.backend` 的键；`-` 表示未配置该峰值 |
-| `llmsim analyze -c CFG -o DIR` | `report.txt`、`report.json`、`report.yaml` | 有图时另写 `graph.json`、`graph.dot`、`model.json` |
+| `llmsim analyze -c CFG -o DIR` | 终端汇总报告；有图时输出 `prefill/`、`decode/` 阶段目录及各自 `report.*` | 不在根目录生成 `report.*`、图或模型快照 |
 | `llmsim infershape -c CFG -o DIR --expand` | `graph.json`、`graph.dot` | 只做结构检查，不写 `model.json`；无图时返回 1 |
 | `llmsim profile -c CFG -o DIR` | `profile.xlsx` | 无图时仅保留分析基准和缺失说明 |
 | `llmsim search -c CFG -o DIR` | `search.json` | 无可行解时仍写筛除统计并返回 1 |
@@ -88,7 +88,7 @@ infer:
 - **硬件字段统一放在 `hardware` 下**：`backend`、`gpu_yaml`、`cpu`、`interconnect_bw_gbps`、`topology` 和设备 `calib_yaml`。旧顶层硬件键会报错。顶层 `calib_yaml` 只调整框架和模拟策略。参见[配置迁移与覆盖规则](docs/feature/config/README.md)。
 - `model` 可填本地目录、`config.json` 路径或仓库 ID。本地未命中时依次尝试 Hugging Face、ModelScope，只取配置，不拉取权重。离线时请先确认路径存在。`framework.quant` 省略时跟随 checkpoint；显式指定不会转换权重文件。
 - 两阶段的 `num_requests` 和 `input_tokens` 分别回退到 `framework.batch.num_requests` 和 `infer.input_tokens`。Decode 输入是生成开始前的上下文，不是每步 Query 长度。压测可以分别设定；模拟同批请求交接时要使两侧上下文相容。
-- 并行字段只写在 `framework.parallel` 下。用 `pcp_size` 和 `dcp_size` 分别配置两阶段，用 `enable_sp` 启用 SP。`hardware.interconnect_bw_gbps` 表示卡间带宽，`search.kv_bandwidth_gbps` 表示跨池共享有效带宽，单位均为 **GB/s**。
+- 并行字段只写在 `framework.parallel` 下。公共字段可用 `prefill` / `decode` 子块分别覆盖两阶段的 TP、PP、DP、EP、PCP、DCP 和 SP；未覆盖字段继承公共值。`hardware.interconnect_bw_gbps` 表示卡间带宽，`search.kv_bandwidth_gbps` 表示跨池共享有效带宽，单位均为 **GB/s**。
 
 ## 比较结果前先对齐口径
 

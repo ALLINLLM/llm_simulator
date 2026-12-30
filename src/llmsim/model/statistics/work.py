@@ -44,12 +44,15 @@ class ModelWork:
 
 def step_work(prof, fw, step):
     """使用实际调度批量、有效专家池和累计 KV；硬件校准不修改原始工作量。"""
+    phase_model = getattr(prof, 'phase_models', {}).get(step.phase)
+    if phase_model is not None and phase_model.graph is not None:
+        return ModelWork.aggregate(execution_stats(phase_model, step, fw))
     if prof.graph is not None:
         return ModelWork.aggregate(execution_stats(prof.graph, step, fw))
     from ..layers.parallel.context import analytic_collectives
     from ..layers.parallel.pipeline import analytic_pipeline_bytes
 
-    par = fw.parallel
+    par = fw.parallel_for(prefill=step.prefill)
     linear, attention = prof.flop_components(
         step.width, None if step.prefill else step.global_kv, par.tp_size, par.ep_size,
         step.pool_batch / step.batch, visible_kv=step.global_kv)
@@ -63,7 +66,7 @@ def step_work(prof, fw, step):
 
 def request_flops(prof, fw, steps, first_flops, requests):
     """最忙副本的所有 Prefill 请求。共享专家池尾批不能按满批槽位外推。"""
-    par = fw.parallel
+    par = fw.parallel_for(prefill=True)
     batch = steps[0].batch
     local = -(-requests // par.dp_size)
     if local == batch:

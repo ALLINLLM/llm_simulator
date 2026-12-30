@@ -177,7 +177,7 @@ def test_compute_memory_and_estimate_work_without_graph():
     assert comp.ttft_s > 0 and comp.tpot_ms > 0
 
 
-def test_worker_engine_end_to_end(tmp_path):
+def test_worker_engine_end_to_end(tmp_path, capsys):
     """analyze 全流程：base 模型跳过 graph dump，报告完整。"""
     from llmsim.cli.main import main
     d = tmp_path / "m"
@@ -190,11 +190,9 @@ def test_worker_engine_end_to_end(tmp_path):
         "infer: {input_tokens: 64, output_tokens: 32}\n")
     out = tmp_path / "out"
     assert main(["analyze", "-c", str(cfg), "-o", str(out)]) == 0
-    assert (out / "report.txt").exists()
-    assert "[weights]" in (out / "report.txt").read_text()
-    assert not (out / "graph.json").exists()      # R28：无结构图可 dump
-    payload = json.loads((out / "report.json").read_text())
-    assert payload["model"]["weights"]["total_params"] > 0
+    assert "[weights]" in capsys.readouterr().out
+    assert not any((out / name).exists() for name in ("report.txt", "report.json", "report.yaml",
+                                                       "graph.json", "graph.dot", "model.json"))
 
 
 def test_infershape_subcommand_reports_unavailable(tmp_path):
@@ -248,14 +246,14 @@ def test_example_models_memory_and_estimate(name):
 
 
 @pytest.mark.parametrize("yaml_name", ["analyze_qwen3_8", "analyze_qwen4", "analyze_kimi"])
-def test_example_models_end_to_end(tmp_path, yaml_name):
+def test_example_models_end_to_end(tmp_path, yaml_name, capsys):
     from llmsim.cli.main import main
     cfg = Path(f"examples/{yaml_name}.yaml")
     out = tmp_path / yaml_name
     assert main(["analyze", "-c", str(cfg), "-o", str(out)]) == 0
-    payload = json.loads((out / "report.json").read_text())
-    assert payload["model"]["weights"]["total_params"] > 0
-    assert not (out / "graph.json").exists()          # base profile 无结构图
+    assert "[weights]" in capsys.readouterr().out
+    assert not any((out / name).exists() for name in ("report.txt", "report.json", "report.yaml",
+                                                       "graph.json", "graph.dot", "model.json"))
 
 
 def test_analytic_expert_work_is_based_on_pool_demand():

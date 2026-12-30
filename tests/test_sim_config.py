@@ -96,6 +96,23 @@ def test_framework_parallel_property():
     sgl = FrameworkConfig(framework='sglang', tp_size=8, pcp_size=4).parallel
     assert sgl.world_size == 8 and sgl.attention_tp_size == 2
 
+def test_phase_parallel_overrides_inherit_shared_fields():
+    fw = framework_from_dict({
+        'parallel': {
+            'tp_size': 4,
+            'dp_size': 2,
+            'prefill': {'tp_size': 8, 'pcp_size': 2},
+            'decode': {'tp_size': 2, 'dcp_size': 2},
+        },
+    })
+    pre = fw.parallel_for(prefill=True)
+    dec = fw.parallel_for(prefill=False)
+    assert (pre.tp_size, pre.pcp_size, pre.dp_size) == (8, 2, 2)
+    assert (dec.tp_size, dec.dcp_size, dec.dp_size) == (2, 2, 2)
+    assert pre.pp_size == dec.pp_size == 1
+    assert fw.parallel == pre
+
+
 def test_ep_covers_world():
     p = ParallelConfig(tp_size=4, pp_size=1, ep_size=4)
     assert p.ep_enabled is True

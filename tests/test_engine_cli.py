@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from llmsim.backends import get_gpu
 from llmsim.cli.main import main
@@ -42,33 +43,73 @@ def test_report_text_has_weights_section():
     assert "weights" in analysis_to_dict(res)["model"]
 
 
-def test_cli_analyze_deepseek_v3_example(tmp_path):
+def test_worker_builds_prefill_and_decode_models_before_engine(tmp_path):
+    from llmsim.worker.worker import SIMWorker
+
+    worker = SIMWorker(Path("examples/analyze_deepseek_v3.yaml"), None, None, False)
+    assert set(worker.archprofile_obj.phase_models) == {"Prefill", "Decode"}
+    assert worker.phase_steps["Prefill"] and worker.phase_steps["Decode"]
+    assert worker.archprofile_obj.phase_model("Prefill").graph.phase == "Prefill"
+    assert worker.archprofile_obj.phase_model("Decode").graph.phase == "Decode"
+
+
+def test_worker_uses_distinct_phase_parallel_layouts(tmp_path):
+    cfg = yaml.safe_load(Path("examples/analyze_parallel.yaml").read_text())
+    cfg["framework"]["parallel"] = {
+        "tp_size": 4,
+        "prefill": {"tp_size": 4, "pp_size": 1},
+        "decode": {"tp_size": 2, "dp_size": 2, "pp_size": 1},
+    }
+    path = tmp_path / "phase-parallel.yaml"
+    path.write_text(yaml.safe_dump(cfg))
+
+    from llmsim.worker.worker import SIMWorker
+    worker = SIMWorker(path, None, None, False)
+    pre = worker.archprofile_obj.phase_model("Prefill").graph
+    dec = worker.archprofile_obj.phase_model("Decode").graph
+    assert pre.spec.parallel.tp_size == 4
+    assert dec.spec.parallel.tp_size == 2
+    assert dec.spec.parallel.dp_size == 2
+    assert pre.tensor("input_ids").shape != dec.tensor("input_ids").shape
+
+
+def test_cli_analyze_deepseek_v3_example(tmp_path, capsys):
     cfg = Path("examples/analyze_deepseek_v3.yaml")
     out = tmp_path / "v3"
     assert main(["analyze", "-c", str(cfg), "-o", str(out)]) == 0
-    payload = json.loads((out / "report.json").read_text())
-    text = (out / "report.txt").read_text()
-    graph = json.loads((out / "graph.json").read_text())
-    assert payload["framework"]["quant"] == "fp8"
+    text = capsys.readouterr().out
+    assert not (out / 'report.json').exists()
+    assert not (out / 'report.yaml').exists()
+    assert not (out / 'report.txt').exists()
+    assert not (out / 'graph.json').exists()
+    assert not (out / 'graph.dot').exists()
+    assert not (out / 'model.json').exists()
+    pre = json.loads((out / 'prefill/graph.json').read_text())
+    dec = json.loads((out / 'decode/graph.json').read_text())
+    assert pre['phase'] == 'prefill' and dec['phase'] == 'decode'
+    assert (out / 'prefill/model.json').exists() and (out / 'decode/model.json').exists()
+    assert (out / 'prefill/report.json').exists() and (out / 'decode/report.json').exists()
+    assert (out / 'prefill/report.yaml').exists() and (out / 'decode/report.yaml').exists()
+    assert (out / 'prefill/report.txt').exists() and (out / 'decode/report.txt').exists()
+    assert pre['phase'] == 'prefill'
     # 全模型参数不随 TP/EP 改变，Prefill FLOPs 仍为当前布局的单卡工作量。
     assert "682,636,465,152 (main 671,026,404,352)" in text
     assert "36,625,603,584 excl embed" in text
     # 4 条首批 × 25 批，包含向量、在线量化和末位采样工作量。
-    assert payload['compute']['prefill_batch_flops'] == 100_548_615_042_048
-    assert payload['compute']['prefill_flops'] == 25 * payload['compute']['prefill_batch_flops']
     assert "2513.72 TFLOPs" in text
     # 算子名现为 stage 前缀 + name + 层/quant/kernel 后缀，按 op_type 断言
-    assert any(op["op_type"] == "mla_q_a" for op in graph["operators"])
+    assert any(op["op_type"] == "mla_q_a" for op in pre["operators"])
     # 与串行模型独立对照，不能将 TP8/EP8 的本地驻留量当成模型参数量。
     fw_cfg = FrameworkConfig()
     prof = extract_model_meta(V3).model_profile_cls(extract_model_meta(V3), fw_cfg, False)
-    assert prof.spec.weight_stats.total_params == \
-        payload["model"]["weights"]["total_params"]
+    assert prof.spec.weight_stats.total_params == 682_636_465_152
 
 
 def test_analyze_mixed_dtype_smoke(tmp_path, capsys):
     cfg = Path("examples/analyze_mixed_dtype.yaml")
     out = tmp_path / "md"
     assert main(["analyze", "-c", str(cfg), "-o", str(out)]) == 0
-    assert "[weights]" in capsys.readouterr().out
-    assert "fp8_e4m3" in (out / "report.txt").read_text()
+    text = capsys.readouterr().out
+    assert "[weights]" in text
+    assert "fp8_e4m3" in text
+    assert not (out / "report.txt").exists()

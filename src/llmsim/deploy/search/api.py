@@ -35,7 +35,9 @@ def search_deployments(worker, overrides=None):
                          'shared_ep': fw.parallel.ep_dp_size > 1,
                          'chunked_prefill': asdict(fw.chunked_prefill),
                          'max_num_batched_tokens': fw.batch.max_num_batched_tokens},
-        'timing_model': 'operator_graph' if worker.archprofile_obj.graph is not None else 'analytic',
+        'timing_model': 'operator_graph' if any(
+            model.graph is not None for model in worker.archprofile_obj.phase_models.values()
+        ) else 'analytic',
         'workload': {'model': worker.cfg['model'], 'backend': sc.hardware.backend, 'framework': fw.framework,
                      'quant': fw.quant, 'prompt_tokens': prompt, 'decode_input_tokens': context,
                      'output_tokens': infer.output_tokens, 'prefill_requests': p_requests,

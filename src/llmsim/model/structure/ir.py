@@ -76,7 +76,11 @@ class Graph:
     expanded: bool = False
     num_layers: int = 0
     certainty: str = "template"
-    prefill: bool = field(default=True, init=False)
+    phase: str = "Prefill"
+
+    @property
+    def prefill(self) -> bool:
+        return self.phase == "Prefill"
 
     def validate_weight_layout(self, par):
         """阶段切换、显存估算都不能复用其他投影/FFN 分组的权重。"""
@@ -87,26 +91,50 @@ class Graph:
         if par and self.spec.parallel and par.ep_size != self.spec.parallel.ep_size:
             raise ValueError('改变 EP 需要重新构建专家权重')
 
+    def for_step(self, step, parallel=None) -> Graph:
+        """为固定阶段模型创建一次执行视图，只绑定 step，不切换阶段。"""
+        from .parallel import validate_parallel
+
+        if self.prefill != step.prefill:
+            raise ValueError('执行阶段与模型阶段不一致')
+        par = parallel or self.spec.parallel
+        if par:
+            validate_parallel(self.meta, par)
+        self.validate_weight_layout(par)
+        g = copy(self)
+        g.spec = copy(self.spec)
+        g.spec.parallel = par
+        g.spec.step = None
+        g.spec.sequence_layout = None
+        g.spec.boundaries = {}
+        g.spec.tensors = {
+            name: copy(tensor) for name, tensor in self.tensors.items()
+            if tensor.static
+        }
+        # 阶段层已经在 ModelSpec.for_phase 中物化；执行视图只复用它们。
+        g.spec.decode_layers = list(self.spec.decode_layers)
+        g.relink_activations()
+        return g
+
     def for_phase(self, *, prefill: bool, parallel=None) -> Graph:
-        """从同一份 TP 权重创建独立的阶段视图，不改写原图或重复切分权重。"""
+        """兼容直接构建阶段图的模型层入口。
+
+        生产路径由 ArchProfile 在 Worker 初始化时调用 ModelSpec.for_phase；
+        该方法仅保留给模型层测试和独立建模调用，不参与 Engine 导出阶段切换。
+        """
         from .parallel import validate_parallel
 
         par = parallel or self.spec.parallel
         if par:
             validate_parallel(self.meta, par)
         self.validate_weight_layout(par)
-        g = copy(self)
-        g.prefill = prefill
-        g.spec = copy(self.spec)
-        g.spec.parallel = par
-        g.spec.prefill = prefill
-        g.spec.decode_layers = [block.for_phase(prefill=prefill, parallel=par)
-                                for block in self.spec.decode_layers]
-        g.spec.sequence_layout = None
-        g.spec.step = None
-        g.spec.boundaries = {}
-        g.relink_activations()
-        return g
+        spec = self.spec.for_phase(
+            phase="Prefill" if prefill else "Decode",
+            parallel=par,
+        )
+        return Graph(meta=self.meta, spec=spec, tp_size=self.tp_size,
+                     expanded=self.expanded, num_layers=self.num_layers,
+                     certainty=self.certainty, phase=spec.phase)
 
     def relink_activations(self):
         """阶段或布局改变后重建边，不继承旧分片、路由统计或静态权重的消费者。"""

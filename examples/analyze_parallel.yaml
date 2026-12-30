@@ -6,8 +6,11 @@ hardware:
   topology: nvlink
 framework:
   name: vllm
+  # Prefill/Decode 先显式分开配置；当前两阶段保持同一 TP/DP，便于后续独立调整。
   # 4 个 KV 头分给 TP=4 后无冗余副本，不能再切 DCP。SP 复用 TP，合计 8 卡。
-  parallel: {tp_size: 4, pp_size: 1, dp_size: 2, enable_sp: true, sp_min_tokens: 128}
+  parallel:
+    prefill: {tp_size: 4, pp_size: 1, dp_size: 2, enable_sp: true, sp_min_tokens: 128}
+    decode: {tp_size: 4, pp_size: 1, dp_size: 2, enable_sp: true, sp_min_tokens: 128}
   sampling: {temperature: 0.6, reasoning_tokens: 0, beam_width: 1}
   batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
   chunked_prefill: {enabled: true, chunk_size_tokens: 1024, pp_overlap: true}  

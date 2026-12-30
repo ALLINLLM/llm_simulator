@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -43,10 +44,14 @@ class ModelSpec:
     weight_stats: "WeightStats | None" = None
     weight_dtype_map: dict | None = None      # 按权重名（layer_dtype_summary 契约）
 
-    prefill: bool = field(default=True, init=False)
+    phase: str = "Prefill"
     step: ExecutionContext | None = field(default=None, init=False)
     boundaries: dict = field(default_factory=dict, init=False, repr=False)
     sequence_layout: SequenceLayout | None = field(default=None, init=False, repr=False)
+
+    @property
+    def prefill(self) -> bool:
+        return self.phase == "Prefill"
 
     def add_embed(self, layers) -> None:
         if isinstance(layers, (list, tuple)):
@@ -62,6 +67,30 @@ class ModelSpec:
 
     def add_decode_layer(self, layer: DecodeLayerSpec) -> None:
         self.decode_layers.append(layer)
+
+    def for_phase(self, *, phase: str, parallel=None) -> "ModelSpec":
+        """从公共模型模板构造独立的阶段规格。
+
+        阶段拓扑在这里确定；执行 step 只在后续绑定，不再由 Graph 导出阶段
+        临时决定 Prefill/Decode。深复制避免阶段专用层修改共享权重或 attrs。
+        """
+        if phase not in ("Prefill", "Decode"):
+            raise ValueError(f"未知模型阶段: {phase}")
+        spec = copy.deepcopy(self)
+        spec.phase = phase
+        spec.parallel = parallel or self.parallel
+        spec.step = None
+        spec.boundaries = {}
+        spec.sequence_layout = None
+        spec.tensors = {
+            name: tensor for name, tensor in spec.tensors.items()
+            if tensor.static
+        }
+        spec.decode_layers = [
+            block.for_phase(prefill=phase == "Prefill", parallel=spec.parallel)
+            for block in spec.decode_layers
+        ]
+        return spec
 
     def bind_step(self, meta, step):
         from ..layers.parallel.context import collectives

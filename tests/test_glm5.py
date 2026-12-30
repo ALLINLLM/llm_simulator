@@ -89,14 +89,13 @@ def test_glm5_dense_prefix_respected():
     assert ("dense", 2) in dls and ("moe", 2) in dls and ("mtp", 1) in dls
 
 
-def test_glm5_offline_example_analyze(tmp_path):
+def test_glm5_offline_example_analyze(tmp_path, capsys):
     from pathlib import Path
     from llmsim.cli.main import main
     cfg = Path("examples/analyze_glm5.yaml")
     out = tmp_path / "glm5"
     assert main(["analyze", "-c", str(cfg), "-o", str(out)]) == 0
-    import json
-    payload = json.loads((out / "report.json").read_text())
-    assert payload["model"]["weights"]["total_params"] > 0
-    txt = (out / "report.txt").read_text()
-    assert "mtp" in txt
+    txt = capsys.readouterr().out
+    assert "total params" in txt and "mtp" in txt
+    assert not (out / "report.json").exists()
+    assert (out / "prefill/model.json").exists() and (out / "decode/model.json").exists()

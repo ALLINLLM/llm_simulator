@@ -58,8 +58,10 @@ def compute_estimate(archprofile_obj: "ArchProfile", sc: SimConfig, gpu: GPUSpec
     util = utilization(sc, gpu)
     tflops = gpu.effective_tflops(fw.quant) * util * 1e12
 
-    par = fw.parallel
-    archprofile_obj.validate_parallel(archprofile_obj.meta, par)
+    prefill_par = fw.parallel_for(prefill=True)
+    decode_par = fw.parallel_for(prefill=False)
+    archprofile_obj.validate_parallel(archprofile_obj.meta, prefill_par)
+    archprofile_obj.validate_parallel(archprofile_obj.meta, decode_par)
     input_tokens, num_req = infer.resolve(fw, prefill=True)
     decode_input, decode_requests = infer.resolve(fw, prefill=False)
     reasoning_tokens = max(fw.sampling.reasoning_tokens, 0)
@@ -104,19 +106,20 @@ def compute_estimate(archprofile_obj: "ArchProfile", sc: SimConfig, gpu: GPUSpec
             comm_prefill += comm
             elapsed = compute_seconds(work) + comm
             serial_s += elapsed
-            if par.pp_size > 1 and fw.chunked_prefill.enabled and fw.chunked_prefill.pp_overlap:
+            if (prefill_par.pp_size > 1 and fw.chunked_prefill.enabled
+                    and fw.chunked_prefill.pp_overlap):
                 boundary = work.pp_wire / (bw * 1e9) if work.pp_wire else 0.0
-                local = (elapsed - boundary) / par.pp_size
-                send = boundary / (par.pp_size - 1)
-                chunks.append([StageTime(local, 0, 0, send if i < par.pp_size - 1 else 0)
-                               for i in range(par.pp_size)])
+                local = (elapsed - boundary) / prefill_par.pp_size
+                send = boundary / (prefill_par.pp_size - 1)
+                chunks.append([StageTime(local, 0, 0, send if i < prefill_par.pp_size - 1 else 0)
+                               for i in range(prefill_par.pp_size)])
         prefill_time_s = sum(critical_path(chunks)) if len(chunks) > 1 else serial_s
         work = step_work(archprofile_obj, fw, decode)
         per_tok = work.flops / eff_batch
         comm_decode = communication_seconds(work)
         device = compute_seconds(work) + comm_decode
         if calib.get('decode_weights_bounded', True):
-            param_bytes = archprofile_obj.active_weight_bytes(fw.quant, par, decode.pool_batch)
+            param_bytes = archprofile_obj.active_weight_bytes(fw.quant, decode_par, decode.pool_batch)
             device = max(device, param_bytes / (gpu.mem_bw_gbps * 1e9))
         host = cpu_step_seconds(hardware.cpu, eff_batch)
         gpu_bound = device >= host
@@ -124,12 +127,12 @@ def compute_estimate(archprofile_obj: "ArchProfile", sc: SimConfig, gpu: GPUSpec
 
     total_prefill_flops = int(request_flops(archprofile_obj, fw, prefill, prefill_flops, num_req))
     prefill_flops = int(prefill_flops)
-    throughput_tps = min(decode_requests, par.dp_size * eff_batch) / max(decode_step_time_s, 1e-12)
+    throughput_tps = min(decode_requests, decode_par.dp_size * eff_batch) / max(decode_step_time_s, 1e-12)
     think_time_s = answer_time_s = 0.0
     if reasoning_tokens:
         # 仅用于展示思考和回答的算力时间分解，不影响实际阶段调度。
         def prefix_seconds(width):
-            step = ExecutionContext.create(par, prefill=True, batch=pre_batch, width=width,
+            step = ExecutionContext.create(prefill_par, prefill=True, batch=pre_batch, width=width,
                                            pool_batch=prefill[0].pool_batch)
             return compute_seconds(step_work(archprofile_obj, fw, step))
 

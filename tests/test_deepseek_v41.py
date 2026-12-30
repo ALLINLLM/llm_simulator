@@ -81,12 +81,12 @@ def test_v41_mtp_excluded_from_main():
     assert ws.total_params > ws.main_params
 
 
-def test_v41_offline_example_analyze(tmp_path):
+def test_v41_offline_example_analyze(tmp_path, capsys):
     from pathlib import Path
     from llmsim.cli.main import main
     cfg = Path("examples/analyze_deepseek_v41.yaml")
     out = tmp_path / "v41"
     assert main(["analyze", "-c", str(cfg), "-o", str(out)]) == 0
-    import json
-    payload = json.loads((out / "report.json").read_text())
-    assert payload["model"]["weights"]["total_params"] > 0
+    assert "[weights]" in capsys.readouterr().out
+    assert not (out / "report.json").exists()
+    assert (out / "prefill/model.json").exists() and (out / "decode/model.json").exists()

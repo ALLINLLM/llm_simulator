@@ -30,7 +30,7 @@ class AnalysisResult:
 def estimate_compute(arch, sc, gpu, *, phases=None):
     """None 时自动计时；显式空列表保留无需逐算子计时的模型级近似。"""
     if phases is None:
-        phases = estimate_phases(sc, gpu, arch.graph)
+        phases = estimate_phases(sc, gpu, arch)
     return compute_estimate(arch, sc, gpu, phases=phases)
 
 

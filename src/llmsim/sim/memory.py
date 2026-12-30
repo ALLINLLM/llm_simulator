@@ -37,8 +37,13 @@ def compute_memory(archprofile_obj: "ArchProfile", meta: ModelMeta, fw: Framewor
     """
     calib = calib or config.load_calibration()
     capacity = model_capacity(archprofile_obj, fw, calib)
-    par = fw.parallel
+    prefill_par = fw.parallel_for(prefill=True)
+    decode_par = fw.parallel_for(prefill=False)
     vram = gpu.vram_per_card_gb
-    cards_needed = max(par.total_cards, math.ceil(capacity.total_gb / vram)) * par.dp_size
+    stage_cards = max(
+        prefill_par.total_cards * prefill_par.dp_size,
+        decode_par.total_cards * decode_par.dp_size,
+    )
+    cards_needed = max(stage_cards, math.ceil(capacity.total_gb / vram))
     return MemoryBreakdown(**vars(capacity), vram_per_card_gb=vram, cards_needed=cards_needed,
                            fits_single=capacity.total_gb <= vram)
