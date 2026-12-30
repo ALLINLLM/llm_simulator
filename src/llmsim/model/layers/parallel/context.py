@@ -72,7 +72,7 @@ class Collective:
 
 def collectives(meta, par, step):
     """生成本阶段用到的通信规格。这里只定义布局和连接，字节数由通信算子推导。"""
-    prefill, batch, seq, kv = step.prefill, step.batch, step.width, step.global_kv
+    prefill, batch, seq = step.prefill, step.batch, step.width
     pcp, dcp = par.pcp_size, par.dcp_size
     if pcp == dcp == 1:
         return
@@ -95,10 +95,8 @@ def collectives(meta, par, step):
             yield collective(AllGatherOp, 'pcp_index_k_gather', pcp,
                            (batch, local, meta.index_head_dim), 1, boundary='mqa_logists')
         if vllm and latent:
-            # vLLM cache update 在量化之前分别收集归一化 latent 与旋转后的 K。
-            yield collective(AllGatherOp, 'pcp_kv_gather', pcp, (batch, local, latent), 1)
-            if rope:
-                yield collective(AllGatherOp, 'pcp_k_rope_gather', pcp, (batch, local, rope), 1)
+            # MLA K 必须先完成 concat(nope, rope)，再对完整 K 做一次 PCP Gather。
+            yield collective(AllGatherOp, 'pcp_kv_gather', pcp, (batch, local, q_dim), 1)
         else:
             yield collective(AllGatherOp, 'pcp_kv_gather', pcp, (batch, local, kv_width), 1)
 
@@ -107,29 +105,12 @@ def collectives(meta, par, step):
             yield collective(AllGatherOp, 'pcp_ffn_gather', pcp, (batch, local, meta.hidden_size),
                            1, boundary='ffn_input_layout')
 
-    # DeepSeek V3.2 稀疏 MQA：组合模式读回完整缓存，独立 DCP 则在各分片上打分。
-    combined = prefill and pcp > 1 and dcp > 1
-    if dcp > 1 and sparse and vllm:
-        if combined:
-            rows = par.kv_rows(kv)
-            yield collective(AllGatherOp, 'dcp_index_k_gather', dcp,
-                           (batch, rows, meta.index_head_dim), 1, 'fp8', boundary='mqa_logists')
-            yield collective(AllGatherOp, 'dcp_index_scale_gather', dcp,
-                           (batch, rows, 1), 1, 'fp32', boundary='mqa_logists')
-        else:
-            # 每个候选打包为两个 FP32 槽位（score, global_id）。
-            yield collective(AllGatherOp, 'dcp_topk_gather', dcp,
-                           (batch * local, meta.index_topk, 2), 1, 'fp32', boundary='indexer_topk')
-
-    if prefill and vllm and dcp > 1:
-        # Prefill 固定按 Attention TP 分 Q 头，以收集 KV 代替 Decode 的扩头与局部输出归约。
-        if sparse:
-            yield collective(AllGatherOp, 'dcp_cache_kv_gather', dcp,
-                           (batch, par.kv_rows(kv), q_dim), 1, 'bf16')
-        elif kv > seq:
-            # 稠密路径的当前块已有完整 K/V，只需恢复历史（MLA 为压缩 KV，GQA 为 K 和 V）。
-            yield collective(AllGatherOp, 'dcp_history_kv_gather', dcp,
-                           (batch, par.kv_rows(kv - seq), kv_width), 1)
+    # DCP 只属于稳态 Decode；Prefill 的查询行由 PCP 负责，不能再插入
+    # dcp_index_*、dcp_cache_kv_gather 或 dcp_history_kv_gather。
+    if not prefill and dcp > 1 and sparse and vllm:
+        # 每个候选打包为两个 FP32 槽位（score, global_id）。
+        yield collective(AllGatherOp, 'dcp_topk_gather', dcp,
+                       (batch * local, meta.index_topk, 2), 1, 'fp32', boundary='indexer_topk')
     if not prefill and dcp > 1:
         attn_heads = par.attention_heads_for(meta.num_attention_heads, prefill=False)
         if par.dcp_tp_group_size > 1:
@@ -154,31 +135,35 @@ def _view(op, kind, inputs, outputs, **attrs):
                            layer=op.layer)
 
 
-def _gather_payloads(op, specs, sources, parts=()):
-    """PCP 收集当前片；组合模式的 DCP 缓存更新依赖收集后的 K/Scale 来源。"""
+def _gather_payloads(op, specs, sources):
+    """收集当前片；DCP/Top-K 的打包仍由 context_payload 表示。"""
     results, current = [], []
     for spec in specs:
         name = f'{op.name}_{spec.name}'
         payload = sources
-        if parts and spec.name in ('pcp_kv_gather', 'pcp_k_rope_gather'):
-            # MLA 拼接 K 之前的两个独立输入：归一化 latent、旋转后的 K。
-            payload = [parts[int(spec.name == 'pcp_k_rope_gather')]]
-        elif current and spec.name.startswith('dcp_'):
+        if current and spec.name.startswith('dcp_'):
             payload = current
+
+        if spec.name.startswith('pcp_'):
+            # PCP gather 直接消费生产者输出。context_payload 只用于 DCP/TopK
+            # 的打包或形状转换，不能伪造一个 PCP 前置算子。
+            full = name + '_full'
+            yield spec.build(op.name, payload, [full], op.layer,
+                             op.attrs.get('num_layers', 1))
+            results.append(full)
+            current.append(full)
+            continue
+
         packed = _view(op, 'context_payload', payload, [name + '_local'],
                        payload_shape=spec.payload, output_dtype=spec.dtype)
         yield packed
         results.append(name + '_full')
         yield spec.build(op.name, packed.outputs, results[-1:], op.layer, op.attrs.get('num_layers', 1))
-        if spec.name.startswith('pcp_'):
-            current.append(results[-1])
     return results
 
 
 def execution_layout(ops, par, step, boundaries):
     """连接缓存、索引、采样和 Attention 边界。只修改本轮 Layer 展开的算子。"""
-    split_k = any(edge.name == 'pcp_k_rope_gather' for edge in boundaries.get('attention', ()))
-    parts = {op.outputs[0]: op.inputs for op in ops if split_k and op.op_type == 'concat'}
     attention_output = boundaries.get('attention_output')
     scatter = attention_output and par.pcp_size == 1
     # 按张量名绑定出边，不假定布局节点恰好是下一项。
@@ -223,11 +208,34 @@ def execution_layout(ops, par, step, boundaries):
         if specs or length != step.width or (step.prefill and par.pcp_size > 1):
             indices = op.cache_indices()
             names = list(dict.fromkeys(op.inputs[j] for j in indices))
-            gathered = yield from _gather_payloads(op, specs, names, parts.get(names[0]))
+            gathered = yield from _gather_payloads(op, specs, names)
             cache = {name: f'{name}_full_kv' for name in names}
-            yield _view(op, 'context_kv_layout', names + gathered, list(cache.values()), kv_length=length)
-            for j in indices:
-                op.inputs[j] = cache[op.inputs[j]]
+            # Layout restore consumes only the gathered full-cache tensors when
+            # communication exists; local producer tensors are not duplicate inputs.
+            layout_inputs = gathered or names
+            if op.attrs.get('cache_k_only'):
+                # MLA 的 V 不是独立通信输入，但 Attention 仍需要一个与全长
+                # KV 对齐的 V 视图；由同一个 zero-cost layout 产生第二个输出。
+                value_name = op.inputs[2]
+                value_full = f'{value_name}_full_kv'
+                value_dim = op.attrs.get('cache_value_dim')
+                outputs = [cache[names[0]], value_full]
+                yield _view(
+                    op,
+                    'context_kv_layout',
+                    layout_inputs,
+                    outputs,
+                    kv_length=length,
+                    value_shape=[step.batch, length, value_dim],
+                )
+                op.inputs[1] = outputs[0]
+                op.inputs[2] = outputs[1]
+            else:
+                outputs = [cache[name] for name in names]
+                yield _view(op, 'context_kv_layout', layout_inputs, outputs,
+                            kv_length=length)
+                for j in indices:
+                    op.inputs[j] = cache[op.inputs[j]]
         if op.kernel != 'attention' or not attention_output:
             yield op
             continue

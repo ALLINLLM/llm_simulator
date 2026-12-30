@@ -167,6 +167,8 @@ class AttentionOp(OperatorSpec):
         return 'fp32' if index == 1 and 'lse_shape' in self.attrs else super().output_dtype(index)
 
     def cache_indices(self):
+        if self.attrs.get('cache_k_only'):
+            return (1,)
         return tuple(self.kv_types) or (1, 2)
 
     @staticmethod

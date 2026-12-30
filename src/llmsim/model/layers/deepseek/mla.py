@@ -20,6 +20,11 @@ def _mla_attn_layers(meta, parallel, suffix, t, inp_pre, li, expand) -> list:
     mpe = meta.max_position_embeddings
     extra = ({"index_topk": meta.index_topk}
              if getattr(meta, "index_topk", None) else {})
+    extra["cache_value_dim"] = kl
+    if meta.arch_family == "deepseek_v32":
+        # V3.2 吸收态 Attention 只有 latent K 参与持久 KV cache；
+        # kv_latent_nope_norm 作为本地 latent 输入保留，不走 KV layout。
+        extra["cache_k_only"] = True
 
     if li == 0:
         prenorm_layer = NormLayer(f"norm_pre{suffix}", [inp_pre[0]], [t("x_pre")], hidden=h,
@@ -99,7 +104,7 @@ def _mla_attn_layers(meta, parallel, suffix, t, inp_pre, li, expand) -> list:
 
     post_attn_layers = [
         AttentionLayer(f"attn_mla{suffix}", [t("q_3d"), t("kv_latent_k"), t("kv_latent_nope_norm")]+out_post, [t("ctx")],
-                       impl= "sparse_attn" if meta.arch_family == "deepseek_v32" else "mla", num_heads=nh,
+                       impl= "sparse_mla" if meta.arch_family == "deepseek_v32" else "mla", num_heads=nh,
                        num_kv_heads=1, head_dim=qn + qr,
                        parallel=parallel,
                        **extra),

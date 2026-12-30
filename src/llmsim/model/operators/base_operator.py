@@ -173,7 +173,7 @@ def _ops_dtype_for(op_type: str) -> str:
     if op_type in ("allreduce", "allgather", "send", "receive",
                    "dispatch", "combine", "reducescatter"):
         return "communication"
-    if op_type in ("attention", "attn", "attn_mla", "sparse_attn"):
+    if op_type in ("attention", "attn", "attn_mla", "sparse_mla"):
         return "attention"
     if op_type in ("moe", "moe_experts", "hash_moe_router"):
         return "moe"

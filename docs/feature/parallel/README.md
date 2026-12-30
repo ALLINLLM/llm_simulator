@@ -175,7 +175,7 @@ $C_{p,t}$ 是对应本地查询的 Attention 结果。只对**同一批位置**�
 
 [阶段图](../layer/graph.md) 在需要时显式转换 Q 和局部输出布局。[阶段计时](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/sim/timing.py) 直接消费本阶段形状，不再乘扩头倍数；[模型级计算](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/sim/compute.py) 也不通过 `attention_coef` 补偿头数。普通 FFN 仍按模型 TP 切分；注意力投影和 KV 头按 Attention TP 分布，Decode 历史长度按 DCP 向上取整分片。稀疏索引器的 `index_n_heads` 独立于主 Attention 的 Q 头数。
 
-[层内通信拓扑](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/model/layers/parallel/context.py) 采用分阶段近似。vLLM Prefill 遇到分片缓存时，稀疏路径按收集当前及历史 KV 估算，稠密路径仅收集已有历史。独立 DCP 的索引器仍可先合并局部 Top-K 候选。主 Attention 的 `dcp_q_gather`、`dcp_lse_gather` 和局部输出归约只在 Decode 按需计费。该口径不等同于所有真实后端的混合批次实现。
+[层内通信拓扑](https://github.com/ALLINLLM/llm_simulator/blob/master/src/llmsim/model/layers/parallel/context.py) 采用分阶段近似。vLLM Prefill 只由 PCP 切当前查询行；MLA K 和 Indexer K 都先完成各自的 `concat(nope, rope)`，再对 concat 结果做一次直接 AllGather。不在 Prefill 插入 DCP 缓存或索引 Gather。独立 DCP 的索引器和主 Attention 通信只在 Decode 按需计费。该口径不等同于所有真实后端的混合批次实现。
 
 在上述独立 DCP 算例中，计算头数扩大 4 倍，历史长度缩小 4 倍，二者抵消。每卡缓存则从 `61 × 32768 × (512 + 64) × 2` 字节降为四分之一。**容量减少 75% 不等于 TPOT 降低 75%**：还要计入权重读取、投影、FFN 和新增的通信。若 KV 读取不是瓶颈，DCP 甚至可能增加步时。
 
@@ -220,7 +220,7 @@ framework:
 此例占用 16 卡，不是 64 卡。输入 2048 时，均匀 Prefill 分片后普通算子每请求看到 512 个 token。非整齐输入按双向切块的最忙 rank 补齐；组合模式的短请求可能复制。`本块全局序长` 与 `本地序长` 不必严格成整数倍。
 
 - `CP 模式` 表示阶段主要切分方式：Prefill 为 `pcp`，Decode 为 `dcp`，对应轴关闭为 `none`。跨阶段缓存读写仍可能使用另一组通信。
-- 组合 Prefill 先在索引器打分前收集索引 K 和必要的 Scale；Attention 前区分当前 latent / RoPE K 的缓存写入与分片缓存读回。已收齐 KV 时，不再做部分注意力的 LSE 归约。
+- Prefill 只在索引器打分前收集 PCP 索引 K；Indexer K 和 Attention MLA K 都先完成 `concat(nope, rope)`，再由 PCP Gather 直接消费 concat 输出，不额外插入 `context_payload`，也不再执行 DCP 缓存读回或部分注意力归约。
 - 局部 Decode 打分后收集 Top-K 候选；需要时才收集 Q。Attention **之后**收集 LSE，独立 DCP 接 ReduceScatter，组合路径接 AllReduce。DCP=PCP 时不额外收集 Q。
 - 采样前 PCP 隐藏状态恢复仅在末段每次 forward 计一次，不乘 Transformer 层数，也不替代词表 AllGather。可对照 [vLLM v0.31.0 的采样恢复逻辑](https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/v1/worker/gpu/pcp_manager.py#L750-L804)和 [DeepSeek V3.2 的注意力实现](https://github.com/vllm-project/vllm/blob/v0.31.0/vllm/models/deepseek_v32/attention.py#L463-L614)。
 
@@ -230,11 +230,10 @@ framework:
 |---|---|
 | PCP 索引与 KV | `pcp_index_k_gather`、`pcp_kv_gather`、`pcp_k_rope_gather` |
 | PCP 普通 FFN 与末端采样 | `pcp_ffn_gather`、`pcp_hidden_gather` |
-| DCP 索引与候选 | `dcp_index_k_gather`、`dcp_index_scale_gather`、`dcp_topk_gather` |
-| DCP Prefill 缓存 | `dcp_cache_kv_gather`、`dcp_history_kv_gather` |
+| DCP Decode 候选 | `dcp_topk_gather` |
 | DCP Decode 查询、归一化与局部输出 | `dcp_q_gather`、`dcp_lse_gather`、`dcp_output_merge`、`dcp_output_scatter` |
 
-`context_payload` 标出链路打包形状，`context_kv_layout` 标出算子可见的有效缓存，`context_topk_merge` 恢复候选输出。它们是零独立搬运成本的逻辑视图，并非实测零开销。验证时沿张量的生产者和消费者追踪，不能要求通信节点与 Attention 在列表里紧邻。
+`context_payload` 只标出 DCP/Top-K 等需要打包或形状转换的链路，PCP Gather 直接连接生产者；`context_kv_layout` 标出算子可见的有效缓存，`context_topk_merge` 恢复候选输出。它们是零独立搬运成本的逻辑视图，并非实测零开销。验证时沿张量的生产者和消费者追踪，不能要求通信节点与 Attention 在列表里紧邻。
 
 ### PP：区分算子工作量和关键路径
 

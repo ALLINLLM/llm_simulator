@@ -117,7 +117,7 @@ PY
 ```
 
 - [Qwen TP4 × DP2](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_parallel.yaml)：查看 `reducescatter`、局部 Norm、`allgather`。主激活由 `[4,2048,3584]` 变为 `[1,2048,3584]` 再恢复。折叠图 22 个节点，展开图 512 个节点；不要拿节点数当调用次数。`--expand` 便于逐层排查，不是加速开关。
-- [DeepSeek V3.2](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_cp.yaml)：Prefill 首块 `width=2048`、`seq=512`，是 PCP4 分担查询的结果。`graph.json` 展示首个 Prefill 块，不能据此推断 Decode 没有 DCP。用 `profile` 的 Decode 行查看 KV 长度及通信。
+- [DeepSeek V3.2](https://github.com/ALLINLLM/llm_simulator/blob/master/examples/analyze_cp.yaml)：Prefill 首块 `width=2048`、`seq=512`，是 PCP4 分担查询的结果。`prefill/graph.json` 展示首个 Prefill 块，不能据此推断 Decode 没有 DCP。用 `profile` 的 Decode 行查看 KV 长度及通信。
 
 ## 实验 5：专家、混合精度与无图路径
 

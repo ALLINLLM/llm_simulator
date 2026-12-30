@@ -97,7 +97,8 @@ class TestProfile(unittest.TestCase):
                         self.assertEqual(names[names.index('index_array') - 1], 'pcp_hidden_gather')
                     gather_q = phase is dec and dcp > pcp
                     self.assertEqual('dcp_q_gather' in names, gather_q)
-                    self.assertEqual('dcp_cache_kv_gather' in names, phase is pre and dcp > 1)
+                    self.assertNotIn('dcp_cache_kv_gather', names)
+                    self.assertNotIn('dcp_history_kv_gather', names)
                     i = names.index('sparse_attn')
                     attn = phase.rows[i]
                     heads = 128 if gather_q else 32
@@ -145,7 +146,11 @@ class TestProfile(unittest.TestCase):
             self.assertEqual([r.op_type for r in gathers], expected)
             producers = {out: row for row in preceding for out in row.outputs}
             for edge in gathers:
-                self.assertEqual(producers[edge.inputs[0]].op_type, 'context_payload')
+                producer = producers[edge.inputs[0]]
+                if edge.op_type.startswith('pcp_'):
+                    self.assertNotEqual(producer.op_type, 'context_payload')
+                else:
+                    self.assertEqual(producer.op_type, 'context_payload')
                 self.assertIn(edge.outputs[0], layout.inputs)
             return gathers
 
@@ -156,15 +161,14 @@ class TestProfile(unittest.TestCase):
             pre, dec = build_profile(w)
             names = [r.op_type for r in pre.rows]
             i = names.index('mqa_logists')
-            check_cache(pre.rows, i, ['pcp_index_k_gather', 'dcp_index_k_gather', 'dcp_index_scale_gather'])
+            check_cache(pre.rows, i, ['pcp_index_k_gather'])
             self.assertEqual(pre.rows[i].outputs[0][1], (4, 512, 2048))
             self.assertEqual(pre.rows[i].inputs[2][1], (4, 512, 64))
             self.assertGreater(pre.rows[i].flops, 0)
             j = names.index('sparse_attn')
-            kv, rope, _ = check_cache(pre.rows, j, ['pcp_kv_gather', 'pcp_k_rope_gather', 'dcp_cache_kv_gather'])
+            kv, = check_cache(pre.rows, j, ['pcp_kv_gather'])
             self.assertEqual(pre.rows[j-1].outputs[0][1:], pre.rows[j].inputs[1][1:])
-            self.assertEqual(kv.inputs[0][1:], ((4, 512, 512), 'bf16'))
-            self.assertEqual(rope.inputs[0][1:], ((4, 512, 64), 'bf16'))
+            self.assertEqual(kv.inputs[0][1:], ((4, 512, 576), 'bf16'))
             for p in (pre, dec):
                 for name in {r.op_type for r in p.rows if r.op_type.startswith(('pcp_', 'dcp_'))}:
                     self.assertEqual(sum(r.calls for r in p.rows if r.op_type == name),

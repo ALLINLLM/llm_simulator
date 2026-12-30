@@ -83,15 +83,16 @@ def sparse_attention(meta, parallel, suffix, t, position, layer_type):
     local_group = group // attn_tp
     ol= meta.o_lora_rank or 0
     kv_types = {1:"window",2:"window", 5:"ratio",6:"ratio"} if cache else {1:"window",2:"window"}
-    mla_attrs={'num_heads':nh, "num_kv_heads": nkv, 'window':meta.sliding_window,'ratio':ratio, "kv_types":kv_types}
+    mla_attrs={'num_heads':nh, "num_kv_heads": nkv, 'window':meta.sliding_window,'ratio':ratio,
+               "kv_types":kv_types, "cache_value_dim":hd}
     if layer_type == "compressed_sparse_attention":
         mla_attrs["index_topk"] = meta.index_topk
 
     attn_layers = [
-        AttentionLayer(f"sparse_attn{suffix}",
+        AttentionLayer(f"sparse_mla{suffix}",
                        [t("q_3d"), t("swa_k"), t("swa_k"), t("swa_k_value"), t("swa_k_indice")] + cache + indices,
                        [t("ctx")],
-                        impl="sparse_attn", head_dim=hd,
+                        impl="sparse_mla", head_dim=hd,
                         parallel=parallel,
                         **mla_attrs),
         _KernelLayer(f"reshape_ctx{suffix}", "reshape",

@@ -27,12 +27,15 @@ class AttentionLayer(LayerSpec):
     def __init__(self, name, inputs, outputs, *, impl="sdpa", num_heads=0, num_kv_heads=0,
                  head_dim=0, parallel=None, prefill=True, **extra):
         kernel = {"sdpa": "attn", "sliding": "attn", "mla": "attn_mla",
-                  "sparse_attn": "sparse_attn"}.get(impl, "attn")
+                  "sparse_mla": "sparse_mla"}.get(impl, "attn")
         # sdpa/sliding 拥有独立 v（d_v = head_dim）；mla/sparse 为吸收态（无 v 项）
         if impl in ("sdpa", "sliding"):
             extra.setdefault("v_head_dim", head_dim)
         self.global_heads = num_heads
         self.global_kv_heads = num_kv_heads
+        # MLA/sparse Attention keeps only the absorbed K cache; the latent V-like
+        # input remains local and must not be routed through KV layout restore.
+        extra.setdefault('cache_k_only', impl in ('mla', 'sparse_mla'))
         super().__init__(name=name, inputs=inputs, outputs=outputs,
                          parallel=parallel or ParallelConfig(), kernel=kernel,
                          attrs_extra={"head_dim": head_dim, **extra})

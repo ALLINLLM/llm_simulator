@@ -144,7 +144,20 @@ class IoOp(_RoutingOutput, OperatorSpec):
         if op == 'context_payload':
             return [list(self.attrs['payload_shape'])]
         if op == 'context_kv_layout':
-            return [[t[0], self.attrs['kv_length'], *t[2:]] for t in in_shapes[:len(self.outputs)]]
+            kv_length = self.attrs['kv_length']
+            value_shape = self.attrs.get('value_shape')
+            shapes = []
+            for index in range(len(self.outputs)):
+                if index < len(in_shapes):
+                    tail = in_shapes[index][2:]
+                    batch = in_shapes[index][0]
+                elif index == 1 and value_shape:
+                    batch, _, *tail = value_shape
+                else:
+                    batch, *tail = in_shapes[0]
+                    tail = tail[1:]
+                shapes.append([batch, kv_length, *tail])
+            return shapes
         if op == 'context_topk_merge':
             return list(in_shapes[:len(self.outputs)])
         if op in self.context_layouts:

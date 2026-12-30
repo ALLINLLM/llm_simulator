@@ -61,17 +61,13 @@ def test_all_cp_edges_and_stats_are_owned_by_model(tmp_path):
                         for name in op.outputs:
                             assert view.tensor(name).producer == op.name
                             assert view.tensor(name).consumers
-                    if op.op_type in ('pcp_k_rope_gather', 'pcp_kv_gather') and fw.framework == 'vllm':
+                    if op.op_type == 'pcp_kv_gather' and fw.framework == 'vllm':
                         producers = {o.name: o for o in view.operators}
-                        pack = producers[view.tensor(op.inputs[0]).producer]
-                        source, = pack.inputs
-                        assert producers[view.tensor(source).producer].kernel == (
-                            'rope' if op.op_type == 'pcp_k_rope_gather' else 'norm')
+                        source = op.inputs[0]
+                        assert producers[view.tensor(source).producer].op_type == 'concat'
                     if op.kernel == 'mqa_logists':
-                        length = step.kv
-                        if step.prefill and fw.pcp_size == 1:
-                            length = (step.global_kv + 3) // 4
-                        assert view.tensor(op.outputs[0]).shape[-1] == length
+                        # Prefill 不再借用 DCP 的 KV 分片长度；PCP 只切当前查询行。
+                        assert view.tensor(op.outputs[0]).shape[-1] == step.kv
                 expected.extend(operator_stats(view, repeats=step.repeats))
             for op, cost in zip(expected, phase.rows, strict=True):
                 assert (op.name, op.inputs, op.outputs, op.calls) == (cost.name, cost.inputs, cost.outputs, cost.calls)
@@ -83,10 +79,36 @@ def test_all_cp_edges_and_stats_are_owned_by_model(tmp_path):
             for phase, model in phase_models.items()
             if model.graph is not None
         )
-    assert found == {'pcp_index_k_gather', 'pcp_kv_gather', 'pcp_k_rope_gather', 'pcp_ffn_gather',
-                     'pcp_hidden_gather', 'dcp_index_k_gather', 'dcp_index_scale_gather', 'dcp_topk_gather',
-                     'dcp_cache_kv_gather', 'dcp_history_kv_gather', 'dcp_q_gather', 'dcp_lse_gather',
+    assert found == {'pcp_index_k_gather', 'pcp_kv_gather', 'pcp_ffn_gather',
+                     'pcp_hidden_gather', 'dcp_topk_gather', 'dcp_q_gather', 'dcp_lse_gather',
                      'dcp_output_merge', 'dcp_output_scatter'}
+
+
+def test_prefill_pcp_gathers_after_mla_and_indexer_concat(tmp_path):
+    w = worker(tmp_path, 'deepseek-v32', pcp_size=4, dcp_size=4)
+    step = w.phase_steps['Prefill'][0]
+    view = execution_graph(w.archprofile_obj.phase_model('Prefill').graph, step,
+                           w.sc.framework.parallel)
+    ops = view.operators
+    assert not any(op.op_type.startswith('dcp_') for op in ops)
+    producers = {op.name: op for op in ops}
+    gathers = {op.op_type: op for op in ops
+               if op.op_type in ('pcp_index_k_gather', 'pcp_kv_gather')}
+    assert set(gathers) == {'pcp_index_k_gather', 'pcp_kv_gather'}
+    for gather in gathers.values():
+        assert len(gather.inputs) == 1
+        source = gather.inputs[0]
+        assert producers[view.tensor(source).producer].op_type == 'concat'
+        index = ops.index(gather)
+        assert index == 0 or ops[index - 1].op_type != 'context_payload'
+    layouts = [op for op in ops if op.op_type == 'context_kv_layout']
+    assert layouts and all(len(op.inputs) == 1 for op in layouts)
+    assert all(op.inputs[0].endswith('_full') for op in layouts)
+    mla_layouts = [op for op in layouts if len(op.outputs) == 2]
+    assert mla_layouts
+    for layout in mla_layouts:
+        attn = next(op for op in ops if layout.outputs[0] in op.inputs)
+        assert layout.outputs[1] in attn.inputs
 
 
 @pytest.mark.parametrize('scenario', ['shared_ep', 'parallel', 'qwen', 'cp'])
