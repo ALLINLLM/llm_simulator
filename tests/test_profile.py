@@ -289,17 +289,22 @@ class TestProfile(unittest.TestCase):
         w.sc.framework.enable_sp = False
         base, base_dec = build_profile(w)
         self.assertEqual(dec.device_ms, base_dec.device_ms)  # 未达到阈值
-        self.assertEqual(sum(r.wire for r in pre.rows), sum(r.wire for r in base.rows))
         self.assertEqual(sum(r.flops for r in pre.rows if r.path == MATRIX),
                          sum(r.flops for r in base.rows if r.path == MATRIX))
         i = next(i for i, r in enumerate(pre.rows) if r.kernel == 'reducescatter')
-        rs, norm, ag = pre.rows[i:i+3]
-        self.assertEqual((norm.kernel, ag.kernel), ('norm', 'allgather'))
-        self.assertEqual([rs.sp_size, norm.sp_size, ag.sp_size], [4, 4, 4])
+        rs, norm, ag, residual_ag = pre.rows[i:i+4]
+        # SP 保留主输出的 RS/AG，并额外聚合 Norm 的 residual 输出。
+        self.assertEqual(sum(r.wire for r in pre.rows),
+                         sum(r.wire for r in base.rows) + residual_ag.wire)
+        self.assertEqual((norm.kernel, ag.kernel, residual_ag.kernel),
+                         ('norm', 'allgather', 'allgather'))
+        self.assertEqual([rs.sp_size, norm.sp_size, ag.sp_size, residual_ag.sp_size], [4, 4, 4, 4])
         self.assertTrue(all(r.sp_size == 1 for r in dec.rows))
         self.assertEqual(norm.inputs[0][1], (1, 2048, 3584))
         self.assertEqual(ag.outputs[0][1], rs.inputs[0][1])
+        self.assertEqual(residual_ag.outputs[0][1], rs.inputs[0][1])
         self.assertEqual(rs.wire, ag.wire)
+        self.assertEqual(rs.wire, residual_ag.wire)
         self.assertFalse(any(r.kernel == 'reducescatter' for r in base.rows))
 
     def test_invalid_dcp_rejected_before_graph_build(self):

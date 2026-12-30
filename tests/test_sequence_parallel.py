@@ -25,15 +25,23 @@ def test_model_owns_sp_edges_shapes_and_dump():
     g = graph()
     assert not infer_shapes(g, batch=2, seq=12)
     ops = g.operators
-    i = next(i for i, op in enumerate(ops) if op.kernel == 'reducescatter')
-    rs, norm, ag = ops[i:i+3]
-    assert [op.kernel for op in (rs, norm, ag)] == ['reducescatter', 'norm', 'allgather']
-    assert all(op.attrs['sp_size'] == 4 and op.attrs['num_layers'] == 4 for op in (rs, norm, ag))
-    assert rs.outputs == norm.inputs[:1] and norm.outputs[:1] == ag.inputs
+    i = next(i for i, op in enumerate(ops)
+             if op.kernel == 'reducescatter' and i + 1 < len(ops)
+             and ops[i + 1].kernel == 'norm' and len(ops[i + 1].inputs) > 2)
+    rs, norm, ag, residual_ag = ops[i:i+4]
+    assert [op.kernel for op in (rs, norm, ag, residual_ag)] == [
+        'reducescatter', 'norm', 'allgather', 'allgather']
+    assert all(op.attrs['sp_size'] == 4 and op.attrs['num_layers'] == 4
+               for op in (rs, norm, ag, residual_ag))
+    assert rs.outputs == norm.inputs[:1]
+    assert norm.outputs == ag.inputs + residual_ag.inputs
     assert g.tensor(rs.inputs[0]).shape == g.tensor(ag.outputs[0]).shape == [2, 12, 128]
+    assert g.tensor(residual_ag.outputs[0]).shape == [2, 12, 128]
     assert [g.tensor(n).shape for n in norm.inputs] == [[1, 6, 128], [1, 6, 128], [128]]
     assert [g.tensor(n).shape for n in norm.outputs] == [[1, 6, 128], [1, 6, 128]]
-    assert g.tensor('y_attn_residual').shape == [2, 12, 128]
+    assert not any(op.op_type == 'sp_residual_layout' and op.outputs == ['y_attn_residual']
+                   for op in ops)
+    assert g.tensor('y_attn_residual').producer == residual_ag.name
     assert g.tensor('gateup_out').shape == [2, 12, 256]
     for op in ops:
         for name in op.inputs:
@@ -45,7 +53,23 @@ def test_model_owns_sp_edges_shapes_and_dump():
     model = dump_spec_json(g.spec)
     exported = model['embed_ops'] + [o for layer in model['layers'] for o in layer['operators']] + model['lm_head_ops']
     assert [o['name'] for o in exported] == [o['name'] for o in graph_to_dict(g)['operators']]
-    assert [o.get('sp_size') for o in exported[i:i+3]] == [4, 4, 4]
+    assert [o.get('sp_size') for o in exported[i:i+4]] == [4, 4, 4, 4]
+
+
+def test_sp_shards_embedding_before_norm_and_restores_norm_output():
+    g = graph()
+    assert not infer_shapes(g, batch=2, seq=12)
+    ops = g.operators
+    i = next(i for i, op in enumerate(ops)
+             if op.kernel == 'reducescatter' and i + 1 < len(ops)
+             and ops[i + 1].kernel == 'norm' and len(ops[i + 1].inputs) == 2)
+    rs, norm, ag = ops[i:i + 3]
+    assert rs.attrs['num_layers'] == 1
+    assert norm.attrs['num_layers'] == 4
+    assert ag.attrs['num_layers'] == 4
+    assert g.tensor(norm.inputs[0]).shape == [1, 6, 128]
+    assert g.tensor(norm.outputs[0]).shape == [1, 6, 128]
+    assert g.tensor(ag.outputs[0]).shape == [2, 12, 128]
 
 
 @pytest.mark.parametrize('expanded', [False, True])
@@ -54,7 +78,8 @@ def test_pp_preserves_sp_pairs_without_crossing_boundary(expanded):
     for view in (g, g.for_phase(prefill=True)):
         assert not infer_shapes(view, batch=2, seq=12)
         ops = view.operators
-        assert sum(op.attrs['num_layers'] for op in ops if op.kernel == 'reducescatter') == (8 if expanded else 4)
+        # embedding 的首个 AllReduce 也在 Norm 前进入 SP；它只调用一次。
+        assert sum(op.attrs['num_layers'] for op in ops if op.kernel == 'reducescatter') == (8 if expanded else 7)
         i = next(i for i, op in enumerate(ops) if op.kernel == 'send')
         assert ops[i+1].kernel == 'receive'
         assert all(view.tensor(n).shape == [2, 12, 128] for n in ops[i].inputs)
@@ -93,7 +118,9 @@ def test_sglang_decode_and_nonexclusive_edge_keep_tp():
     branch.spec.decode_layers[0].add(_KernelLayer('tap', 'io', ['attn_out'], ['tap_out']))
     branch.relink_activations()
     assert not infer_shapes(branch, batch=8, seq=1)
-    assert branch.spec.sequence_layout is None
+    # 非独占的 post-norm AllReduce 不能做 SP；embedding 前的独立 Norm 配对仍可做 SP。
+    assert branch.spec.sequence_layout is not None
+    assert sum(op.kernel == 'reducescatter' for op in branch.operators) == 1
     assert branch.tensor('tap_out').shape == [8, 1, 128]
 
 

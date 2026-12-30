@@ -40,8 +40,7 @@ class SequenceLayout:
         for i, (ar, norm) in enumerate(pairwise(ops)):
             if not (ar.kernel == 'allreduce' and ar.attrs.get('world_size') == size
                     and len(ar.inputs) == len(ar.outputs) == 1 and norm.kernel == 'norm'
-                    and norm.inputs[:1] == ar.outputs and norm.outputs
-                    and ar.attrs.get('num_layers', 1) == norm.attrs.get('num_layers', 1)):
+                    and norm.inputs[:1] == ar.outputs and norm.outputs):
                 continue
             edge = tensors[ar.outputs[0]]
             if len(edge.shape) != 3 or edge.shape[:2] != [batch, seq]:
@@ -70,26 +69,30 @@ class SequenceLayout:
             norm_group, norm = flat[i + 1]
             width = [self.batch, self.seq]
             local = [1, self.batch * self.seq // self.size]
-            times = op.attrs.get('num_layers', 1)
-            attrs = dict(world_size=self.size, sp_size=self.size, num_layers=times,
-                         communication_ops_axis=1, token_shape=width)
+            comm_times = op.attrs.get('num_layers', 1)
+            norm_times = norm.attrs.get('num_layers', comm_times)
+            comm_attrs = dict(world_size=self.size, sp_size=self.size, num_layers=comm_times,
+                              communication_ops_axis=1, token_shape=width)
+            output_attrs = dict(comm_attrs, num_layers=norm_times)
             # 残差是本地视图，不作为第二份集合通信载荷。静态 affine 权重不切分。
             for j in self.pairs[i]:
                 source = norm.inputs[j]
                 norm.inputs[j] = f'{source}_{norm.name}_sp'
-                result[group].append(_residual_view(op, source, norm.inputs[j], local, times))
+                result[group].append(_residual_view(op, source, norm.inputs[j], local, comm_times))
             shard = op.name + '_sp'
             result[group].append(create_operator(op.name + '_sp', 'reducescatter', op.inputs,
-                                                 [shard], attrs, layer=op.layer))
+                                                 [shard], comm_attrs, layer=op.layer))
             norm.inputs[0] = shard
             targets = norm.outputs
             norm.outputs = [f'{norm.name}_{name}_sp' for name in targets]
             norm.attrs['sp_size'] = self.size
             result[norm_group].append(norm)
-            result[norm_group].append(create_operator(norm.name + '_sp', 'allgather', norm.outputs[:1],
-                                                      targets[:1], attrs, layer=norm.layer))
-            for src, dst in zip(norm.outputs[1:], targets[1:]):
-                result[norm_group].append(_residual_view(norm, src, dst, width, times))
+            # Norm 的每个动态输出都处于局部 token 布局。主归一化输出和
+            # residual 输出都必须恢复全局序列，不能用零成本 layout view 伪造全量形状。
+            for index, (source, target) in enumerate(zip(norm.outputs, targets, strict=True)):
+                name = norm.name + ('_sp' if index == 0 else f'_residual{index}_sp')
+                result[norm_group].append(create_operator(name, 'allgather', [source], [target],
+                                                          output_attrs, layer=norm.layer))
         return result
 
 
