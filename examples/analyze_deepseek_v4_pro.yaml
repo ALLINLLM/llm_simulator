@@ -1,0 +1,72 @@
+# DeepSeek V4 Pro 性能分析示例
+#
+# 参考当前 vLLM DeepSeek-V4-Pro 社区 recipe 的 B300/H200/Blackwell 主线：
+# 8 卡单节点采用 DP + Expert Parallel，Attention/FFN 不使用 TP 复制，
+# KV Cache 使用 FP8，Prefill/Decode 共用 DEP8 拓扑。
+#
+# 本项目使用 examples/models/deepseek-v4 中的离线 config.json，表示
+# DeepSeek-V4-Pro FP8 预览版的结构和量化规格；不下载权重、不运行 vLLM。
+# 0813/DSpark checkpoint 的真实启动参数需要在对应 vLLM 版本中另行验证。
+
+model: "examples/models/deepseek-v4"
+
+hardware:
+  backend: b300
+  topology: nvlink
+
+framework:
+  name: vllm
+  # vLLM 社区 DEP8 基线：TP1 × DP8，专家跨 DP 池进行 EP 分布。
+  # world_size=1，ep_size=world_size×dp_size=8，总部署卡数为 8。
+  parallel:
+    prefill:
+      tp_size: 1
+      pp_size: 2
+      dp_size: 1
+      ep_size: 8
+      pcp_size: 8
+      dcp_size: 1
+    decode:
+      tp_size: 1
+      pp_size: 1
+      dp_size: 16
+      ep_size: 16
+      pcp_size: 1
+      dcp_size: 1
+  # quant: fp8
+  sampling:
+    temperature: 1.0
+    top_p: 1.0
+    reasoning_tokens: 0
+    beam_width: 1
+  # 1M context 保留为模型上限；max_num_seqs=8 控制每个 DP rank 的 KV 预留，
+  # 避免把 1M × 64 并发错误地当作单卡显存需求。
+  max_model_len: 1048576
+  batch:
+    max_num_seqs: 8
+    max_num_batched_tokens: 8192
+    num_requests: 64
+  chunked_prefill:
+    enabled: true
+    chunk_size_tokens: 8192
+    pp_overlap: true
+  # 本地 deepseek-v4 mock config 没有 DSpark draft block，采用官方 recipe
+  # 对 FP8 预览 checkpoint 的 MTP 口径；0813/DSpark 实机可改为 DSpark K6/K7。
+  spec_decode:
+    enabled: true
+    num_spec_tokens: 2
+    draft_hit_rate: 0.8
+  prefix_caching:
+    enabled: true
+    prefix_hit_ratio: 0.25
+
+infer:
+  # 1M context 上限下的长上下文分析基线。131072 在 8×B300 DEP8
+  # 上更适合作为可容纳的起始点；可改为 524288/1048576 做超容和扩容分析。
+  prefill:
+    num_requests: 8
+    input_tokens: 131072
+  decode:
+    num_requests: 64
+    input_tokens: 131072
+  output_tokens: 2048

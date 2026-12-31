@@ -1,9 +1,17 @@
 model: "deepseek-ai/DeepSeek-V4-Pro"
 hardware:
-  backend: h200
+  backend: b300
 framework:
   name: vllm
-  parallel: {tp_size: 8, ep_size: 8, pp_size: 4}
-  quant: fp8
+  # 4 个 KV 头分给 TP=4 后无冗余副本，不能再切 DCP。SP 复用 TP，合计 8 卡。
+  parallel:
+    prefill: {tp_size: 4, pcp_size: 4, dcp_size: 4, ep_size: 16}  # 每副本 16 卡
+    decode: {tp_size: 4, pcp_size: 4, dcp_size: 4, ep_size: 16}  # 每副本 16 卡
+  sampling: {temperature: 0.6, reasoning_tokens: 0, beam_width: 1}
   batch: {max_num_seqs: 64, max_num_batched_tokens: 8192, num_requests: 100}
-infer: {input_tokens: 2048, output_tokens: 512}
+  chunked_prefill: {enabled: true, chunk_size_tokens: 2048, pp_overlap: true}  
+infer:
+  prefill: {num_requests: 8, input_tokens: 524,288}
+  decode: {num_requests: 48, input_tokens: 524,288}  # 可独立改成其他初始上下文长度
+  output_tokens: 2048
+
