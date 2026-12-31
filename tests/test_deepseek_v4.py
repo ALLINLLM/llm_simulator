@@ -109,5 +109,5 @@ def test_v4_default_layer_schedule_and_infershape():
     issues = infer_shapes(g, batch=2, seq=64)
     assert [i for i in issues if i.level == "error"] == []
     types = {o.op_type for o in g.operators}
-    assert {"compressor_csa", "compressor_hca", "indexer_topk", "sparse_attn",
+    assert {"compressor_csa", "compressor_hca", "indexer_topk", "sparse_mla",
             "hc_expand", "hc_collapse", "hash_moe_router"}.issubset(types)

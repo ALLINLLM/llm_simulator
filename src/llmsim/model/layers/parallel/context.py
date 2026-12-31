@@ -1,4 +1,5 @@
 """按阶段装配 PCP/DCP：通信和缓存视图进入模型图，不在计时阶段补节点。"""
+from copy import deepcopy
 from dataclasses import dataclass
 
 from ...operators import AllGatherOp, AllReduceOp, ReduceScatterOp
@@ -28,7 +29,10 @@ def prefill_layout(ops, par, block=None):
                 boundaries[layer.inputs[0]] = 'ffn_input_layout'
             if layer.kernel == 'down_proj' or tp_moe:
                 boundaries[layer.outputs[0]] = 'ffn_output_layout'
-    for op in ops:
+    for source in ops:
+        # 布局变换会改写 inputs/outputs/attrs；每次展开都使用独立副本，
+        # 避免重复 bind Step 时污染阶段模型或下一次执行视图。
+        op = deepcopy(source)
         if vllm and op.op_type == 'embedding':
             yield _layout(op, 'context_shard', ['input_ids'], ['local_input_ids'], local=True)
             op.inputs[0] = 'local_input_ids'
@@ -169,7 +173,9 @@ def execution_layout(ops, par, step, boundaries):
     # 按张量名绑定出边，不假定布局节点恰好是下一项。
     restores = {op.inputs[0]: op.outputs[0] for op in ops
                 if scatter and op.op_type == 'attention_output_layout'}
-    for op in ops:
+    for source in ops:
+        # execution_layout 也会替换 Attention/FFN 输入；不能重复修改原始层算子。
+        op = deepcopy(source)
         times = op.attrs.get('num_layers', 1)
         if op.op_type == 'attention_input_layout' and 'attention_input_layout' in boundaries:
             gather, = boundaries['attention_input_layout']
@@ -217,7 +223,10 @@ def execution_layout(ops, par, step, boundaries):
                 # MLA 的 V 不是独立通信输入，但 Attention 仍需要一个与全长
                 # KV 对齐的 V 视图；由同一个 zero-cost layout 产生第二个输出。
                 value_name = op.inputs[2]
-                value_full = f'{value_name}_full_kv'
+                # MLA/sparse MLA 常把 K 和原始 V 复用同一个 latent 张量名；
+                # Layout 仍需产生两个不同的全量视图，避免 K 输出被 V 输出覆盖。
+                value_full = (f'{op.name}_value_full_kv'
+                              if value_name == names[0] else f'{value_name}_full_kv')
                 value_dim = op.attrs.get('cache_value_dim')
                 outputs = [cache[names[0]], value_full]
                 yield _view(

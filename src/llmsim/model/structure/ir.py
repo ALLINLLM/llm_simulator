@@ -7,7 +7,7 @@ Graph 是三层 IR 的最外层容器（Graph → ModelSpec → DecodeLayerSpec 
 
 from __future__ import annotations
 
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -103,6 +103,11 @@ class Graph:
         self.validate_weight_layout(par)
         g = copy(self)
         g.spec = copy(self.spec)
+        # execution_layout 会按当前 Step 重写算子输入；执行视图必须拥有
+        # 独立的 Layer/Operator 对象，不能把阶段模型中的可变拓扑带入下一次推导。
+        g.spec.embed = deepcopy(self.spec.embed)
+        g.spec.decode_layers = deepcopy(self.spec.decode_layers)
+        g.spec.lm_head = deepcopy(self.spec.lm_head)
         g.spec.parallel = par
         g.spec.step = None
         g.spec.sequence_layout = None
@@ -111,8 +116,7 @@ class Graph:
             name: copy(tensor) for name, tensor in self.tensors.items()
             if tensor.static
         }
-        # 阶段层已经在 ModelSpec.for_phase 中物化；执行视图只复用它们。
-        g.spec.decode_layers = list(self.spec.decode_layers)
+        # 阶段层已经在 ModelSpec.for_phase 中物化；执行视图只复用其结构副本。
         g.relink_activations()
         return g
 

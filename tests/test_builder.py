@@ -183,7 +183,7 @@ def test_deepseek_v4_graph_uses_compressor_ops():
     m = extract_model_meta(v4)
     g = build_graph(m)
     types = {o.op_type for o in g.operators}
-    assert {"compressor_csa", "compressor_hca", "indexer_topk", "sparse_attn",
+    assert {"compressor_csa", "compressor_hca", "indexer_topk", "sparse_mla",
             "hc_expand", "hc_collapse", "hash_moe_router"}.issubset(types)
 
 
@@ -226,7 +226,7 @@ def test_deepseek_v4_semantic_layers():
     # 本例各注意力类型只有一种 MLP，仍保留三个块。
     assert len(g.spec.decode_layers) == len(set(zip(m.layer_types, m.mlp_layer_types))) == 3
     types = {o.op_type for o in g.spec.operators}
-    assert {"compressor_csa", "compressor_hca", "indexer_topk", "sparse_attn",
+    assert {"compressor_csa", "compressor_hca", "indexer_topk", "sparse_mla",
             "hc_expand", "hc_collapse", "hash_moe_router"}.issubset(types)
     assert all(d.layer_type for d in g.spec.decode_layers)
 

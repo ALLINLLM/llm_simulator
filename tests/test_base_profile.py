@@ -15,6 +15,8 @@ from llmsim.model.models import get_profile
 from llmsim.model.models.base import BaseArchProfile
 from llmsim.sim.compute import compute_estimate
 from llmsim.sim.memory import compute_memory
+from llmsim.sim.workload import schedule
+from llmsim.model.statistics import step_work
 
 LLAMA = {
     "architectures": ["LlamaForCausalLM"], "model_type": "base",
@@ -131,8 +133,10 @@ def test_analytic_calibration_only_changes_time():
     full, half = estimate(1), estimate(.5)
     assert full.prefill_batch_flops == half.prefill_batch_flops
     assert full.decode_flops_per_token == half.decode_flops_per_token
-    _, attention = p.flop_components(17)
-    saved = attention * full.prefill_batch / (2 * gpu.effective_tflops(fw.quant) * 1e12)
+    prefill_step = next(step for step in schedule(fw, infer, SimConfig(framework=fw, infer=infer).calibration)
+                         if step.phase == 'Prefill')
+    attention = step_work(p, fw, prefill_step).attention_flops
+    saved = attention / (2 * gpu.effective_tflops(fw.quant) * 1e12)
     assert full.prefill_time_s - half.prefill_time_s == pytest.approx(saved, abs=1e-18)
 
 

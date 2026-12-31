@@ -17,3 +17,5 @@
 4、分离式部署：
     ○ kv cache管理
     ○ transfer后端支持（mooncake | NIXL）等
+
+把生成的结果放到/home/pearson/workspace/llm_simulator/examples/task/report中

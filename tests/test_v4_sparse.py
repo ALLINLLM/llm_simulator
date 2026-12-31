@@ -51,7 +51,7 @@ def windows(view):
     blocks = []
     for group in view.spec.operator_groups():
         for attn in group:
-            if attn.op_type == 'sparse_attn':
+            if attn.op_type == 'sparse_mla':
                 rope, = [op for op in group if 'mla_swa_rotary_' in op.name]
                 blocks.append((group, rope, attn))
     # PP 可拆分折叠块；每个主干块应有一条滑窗路径，MTP 不计入。
@@ -101,10 +101,12 @@ def test_window_single_producer_and_shared_kv(view, windows):
             # Decode 先恢复历史 KV 视图；当前 token 的 K 仍只拼接一次。
             layout, = [op for op in group if op.op_type == 'context_kv_layout' and k in op.inputs]
             assert set(view.tensor(k).consumers) == {topk.name, layout.name}
-            kv = layout.outputs[layout.inputs.index(k)]
-            assert view.tensor(kv).producer == layout.name
-            assert view.tensor(kv).consumers == [attn.name]
-            assert attn.inputs[1:3] == [kv, kv]
+            k_full, v_full = layout.outputs
+            assert view.tensor(k_full).producer == layout.name
+            assert view.tensor(v_full).producer == layout.name
+            assert view.tensor(k_full).consumers == [attn.name]
+            assert view.tensor(v_full).consumers == [attn.name]
+            assert attn.inputs[1:3] == [k_full, v_full]
 
 
 def test_window_concat_work(view, windows):
